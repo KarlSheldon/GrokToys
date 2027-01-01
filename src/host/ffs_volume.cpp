@@ -1,5 +1,7 @@
 #include "a500/ffs_volume.hpp"
 
+#include "a500/hdz_image.hpp"
+
 #include <algorithm>
 
 namespace a500 {
@@ -84,6 +86,103 @@ std::vector<uint32_t> partition_blocks(std::istream& in) {
 }
 
 }  // namespace
+
+std::vector<std::string> format_blank_partitions(const std::string& path, std::array<uint32_t, 3> date,
+                                                 size_t first) {
+  std::vector<std::string> done;
+  std::ifstream in(path, std::ios::binary);
+  const auto parts = in ? partition_blocks(in) : std::vector<uint32_t>{};
+  for (size_t p = first; p < parts.size(); ++p) {
+    const auto part = read_sector(in, parts[p]);
+    const auto env = [&part](int i) { return get(part, 32 + i); };
+    const uint32_t type = env(16), sectors = env(4), reserved = env(6);
+    if (type != 0x444F5301u && type != 0x444F5303u) continue;
+    if (env(1) != 128 || sectors == 0 || sectors > 64 || (sectors & (sectors - 1)) != 0) continue;
+    const uint64_t cylinder = uint64_t{env(3)} * env(5);
+    if (env(10) < env(9) || cylinder == 0 || reserved == 0) continue;
+    const uint64_t blocks = (uint64_t{env(10)} - env(9) + 1) * cylinder / sectors;
+    if (blocks < 64 || blocks > 0x7FFFFFFFu || reserved >= blocks) continue;
+    const uint64_t start = env(9) * cylinder;
+    const size_t size = sectors * 512;
+    const int longs = static_cast<int>(size / 4);
+
+    const auto blank = [&](uint64_t block) {
+      std::vector<char> b(size);
+      in.clear();
+      in.seekg(static_cast<std::streamoff>(start * 512 + block * size));
+      in.read(b.data(), static_cast<std::streamsize>(size));  // past the end of the file is zeros
+      return std::all_of(b.begin(), b.end(), [](char c) { return c == 0; });
+    };
+    const uint32_t root = static_cast<uint32_t>((blocks - 1 + reserved) / 2);
+    if (!blank(0)) continue;
+    const bool has_root = !blank(root);  // then only the boot block is missing, see below
+
+    if (!allow_holes(path)) break;  // without holes the file would really take up half the partition
+    std::fstream out(path, std::ios::binary | std::ios::in | std::ios::out);
+    const auto write = [&](uint64_t block, const std::vector<uint8_t>& b) {
+      out.seekp(static_cast<std::streamoff>(start * 512 + block * size));
+      out.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    };
+    const std::string name = get_string(part, 36, 30);
+    if (!has_root) {
+      // The bitmap follows the root: one bit for each block after the reserved ones, set when free.
+      const uint64_t bits = static_cast<uint64_t>(longs - 1) * 32;
+      const uint64_t maps = (blocks - reserved + bits - 1) / bits;
+      const uint64_t first_map = uint64_t{root} + 1;
+      const uint64_t lists = maps > 25 ? (maps - 25 + static_cast<uint64_t>(longs) - 2) / static_cast<uint64_t>(longs - 1) : 0;
+      const uint64_t first_list = first_map + maps, used_end = first_list + lists;
+      for (uint64_t m = 0; m < maps; ++m) {
+        std::vector<uint8_t> b(size);
+        for (int w = 1; w < longs; ++w) {
+          uint32_t v = 0;
+          const uint64_t at = reserved + m * bits + static_cast<uint64_t>(w - 1) * 32;
+          for (uint64_t i = 0; i < 32; ++i) {
+            if (at + i < blocks && (at + i < root || at + i >= used_end)) v |= 1u << i;
+          }
+          put(b, w, v);
+        }
+        uint32_t total = 0;
+        for (int w = 1; w < longs; ++w) total += get(b, w);
+        put(b, 0, 0u - total);
+        write(first_map + m, b);
+      }
+      for (uint64_t l = 0; l < lists; ++l) {
+        std::vector<uint8_t> b(size);
+        for (int w = 0; w < longs - 1; ++w) {
+          const uint64_t m = 25 + l * static_cast<uint64_t>(longs - 1) + static_cast<uint64_t>(w);
+          if (m < maps) put(b, w, static_cast<uint32_t>(first_map + m));
+        }
+        if (l + 1 < lists) put(b, longs - 1, static_cast<uint32_t>(first_list + l + 1));
+        write(first_list + l, b);
+      }
+      std::vector<uint8_t> b(size);
+      put(b, 0, kTypeHeader);
+      put(b, 3, static_cast<uint32_t>(longs - 56));  // the size of the hash table
+      put(b, longs - 50, 0xFFFFFFFFu);               // the bitmap is valid
+      for (int m = 0; m < 25 && static_cast<uint64_t>(m) < maps; ++m) put(b, longs - 49 + m, static_cast<uint32_t>(first_map) + static_cast<uint32_t>(m));
+      if (lists != 0) put(b, longs - 24, static_cast<uint32_t>(first_list));
+      put_string(b, static_cast<int>(size) - 80, name, 30);
+      for (int i = 0; i < 3; ++i) {
+        for (int at : {23, 10, 7}) put(b, longs - at + i, date[static_cast<size_t>(i)]);
+      }
+      put(b, longs - 1, kSecRoot);
+      uint32_t total = 0;
+      for (int w = 0; w < longs; ++w) total += get(b, w);
+      put(b, 5, 0u - total);
+      out.flush();
+      write(root, b);
+    }
+    // Last, so that a partition is either blank or complete, whatever happens in between.
+    std::vector<uint8_t> boot(size);
+    put(boot, 0, type);
+    out.flush();
+    write(0, boot);
+    out.flush();
+    if (!out) break;
+    done.push_back(name);
+  }
+  return done;
+}
 
 int FfsVolume::partition_count(const std::string& path) {
   std::ifstream in(path, std::ios::binary);

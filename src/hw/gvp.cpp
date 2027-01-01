@@ -1,5 +1,6 @@
 #include "a500/gvp.hpp"
 
+#include "a500/hdz_image.hpp"
 #include "a500/machine.hpp"
 
 #include <algorithm>
@@ -242,10 +243,19 @@ bool Gvp::attach_target_file(int id, const std::string& path, bool read_only) {
   f->seekg(0, std::ios::end);
   auto end_pos = f->tellg();
   if (end_pos <= 0) return false;
+  // An image may end before the disk does: the rest reads as zeros, and the file grows when
+  // something is written there. Cutting the disk off at the end of the file would lose it.
+  const uint64_t disk_size = std::max<uint64_t>(static_cast<uint64_t>(end_pos), rdb_disk_bytes(*f));
+  if (disk_size > static_cast<uint64_t>(end_pos) && !read_only) {
+    f.reset();
+    allow_holes(path);
+    f = std::make_unique<std::fstream>(path, mode);
+    if (!f->is_open()) return false;
+  }
   disks_[id].clear();
   disks_[id].shrink_to_fit();
   disk_files_[id] = std::move(f);
-  disk_file_sizes_[id] = static_cast<uint64_t>(end_pos);
+  disk_file_sizes_[id] = disk_size;
   ro_[id] = read_only;
   return true;
 }
@@ -265,32 +275,47 @@ bool Gvp::read_target_bytes(int id, uint64_t off, uint8_t* dst, size_t n) const 
     f.clear();
     f.seekg(static_cast<std::streamoff>(off), std::ios::beg);
     f.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(avail));
+    const auto got = static_cast<size_t>(f.gcount());
+    if (got < avail) std::memset(dst + got, 0, avail - got);
   }
   if (avail < n) std::memset(dst + avail, 0, n - avail);
-  if (boot_from_df0_ && off < 64ull * 512ull && (off & 511ull) == 0 && n >= 512u) {
+  if ((boot_from_df0_ || large_disks_) && off < 64ull * 512ull && (off & 511ull) == 0 && n >= 512u) {
     for (size_t pos = 0; pos + 512u <= n && off + pos < 64ull * 512ull; pos += 512u) {
       uint8_t* blk = dst + pos;
-      if (blk[0] == 'P' && blk[1] == 'A' && blk[2] == 'R' && blk[3] == 'T') {
-        auto r32 = [&](size_t o) -> uint32_t {
-          return (static_cast<uint32_t>(blk[o]) << 24) | (static_cast<uint32_t>(blk[o + 1]) << 16) |
-                 (static_cast<uint32_t>(blk[o + 2]) << 8) | blk[o + 3];
-        };
-        auto w32 = [&](size_t o, uint32_t v) {
-          blk[o] = static_cast<uint8_t>((v >> 24) & 0xFFu);
-          blk[o + 1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
-          blk[o + 2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
-          blk[o + 3] = static_cast<uint8_t>(v & 0xFFu);
-        };
-        uint32_t flags = r32(5 * 4);
-        w32(5 * 4, flags & ~1u);            // Clear PBFF_BOOTABLE
-        w32(128 + 15 * 4, 0xFFFFFF80u);     // de_BootPri = -128
-        uint32_t slongs = r32(1 * 4);
-        if (slongs == 0 || slongs > 128u) slongs = 64u;
-        w32(2 * 4, 0u);
-        uint32_t sum = 0;
-        for (uint32_t i = 0; i < slongs; ++i) sum += r32(i * 4);
-        w32(2 * 4, 0u - sum);
+      const auto r32 = [&](size_t o) -> uint32_t {
+        return (static_cast<uint32_t>(blk[o]) << 24) | (static_cast<uint32_t>(blk[o + 1]) << 16) |
+               (static_cast<uint32_t>(blk[o + 2]) << 8) | blk[o + 3];
+      };
+      const auto w32 = [&](size_t o, uint32_t v) {
+        blk[o] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+        blk[o + 1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+        blk[o + 2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+        blk[o + 3] = static_cast<uint8_t>(v & 0xFFu);
+      };
+      const uint32_t type = r32(0), flags = r32(5 * 4);
+      if (type == 0x50415254u) {  // PART
+        const uint64_t end = (uint64_t{r32(128 + 10 * 4)} + 1) * r32(128 + 3 * 4) * r32(128 + 5 * 4);  // in sectors
+        const bool lift = large_disks_ && (flags & 2u) != 0 && end > 0x800000u;
+        if (!lift && !boot_from_df0_) continue;
+        if (lift) w32(5 * 4, flags & ~2u);      // Clear PBFF_NOMOUNT
+        if (boot_from_df0_) {
+          w32(5 * 4, r32(5 * 4) & ~1u);         // Clear PBFF_BOOTABLE
+          w32(128 + 15 * 4, 0xFFFFFF80u);       // de_BootPri = -128
+        }
+      } else if (type == 0x5244534Bu && large_disks_ && (flags & 5u) != 0) {  // RDSK
+        bool more = false;
+        for (int k = id + 1; k < 7; ++k) more = more || target_size64(k) != 0;
+        if (!more) continue;
+        w32(5 * 4, flags & ~5u);  // RDBFF_LAST, RDBFF_LASTTID: the driver would not look at the next disks
+      } else {
+        continue;
       }
+      uint32_t slongs = r32(1 * 4);
+      if (slongs == 0 || slongs > 128u) slongs = 64u;
+      w32(2 * 4, 0u);
+      uint32_t sum = 0;
+      for (uint32_t i = 0; i < slongs; ++i) sum += r32(i * 4);
+      w32(2 * 4, 0u - sum);
     }
   }
   return true;
@@ -313,6 +338,18 @@ bool Gvp::write_target_bytes(int id, uint64_t off, const uint8_t* src, size_t n)
     return f.good();
   }
   return false;
+}
+
+int8_t Gvp::transfer_target(int id, uint64_t off, uint8_t* buf, size_t n, bool write) {
+  const uint64_t size = target_size64(id);
+  if (size == 0) return 29;                                // TDERR_DiskChanged
+  if (write && ro_[id]) return 28;                         // TDERR_WriteProt
+  if ((n & 511u) != 0) return -4;                          // IOERR_BADLENGTH
+  if ((off & 511u) != 0 || off > size || n > size - off) return -5;  // IOERR_BADADDRESS
+  if (n == 0) return 0;
+  hit_[id] = true;
+  const bool ok = write ? write_target_bytes(id, off, buf, n) : read_target_bytes(id, off, buf, n);
+  return ok ? 0 : 20;                                      // TDERR_NotSpecified
 }
 
 int Gvp::which_autoconfig() const {
@@ -1709,7 +1746,10 @@ uint8_t Gvp::exec_target_cdb(int id, const uint8_t* cdb, int cdb_len,
         sense_key_[id] = 5;
         return 2;
       }
-      write_target_bytes(id, off, data_out, n);
+      if (!write_target_bytes(id, off, data_out, n)) {
+        sense_key_[id] = 4;  // hardware error: the host could not write, for example a full disk
+        return 2;
+      }
       return 0;
     }
     default:

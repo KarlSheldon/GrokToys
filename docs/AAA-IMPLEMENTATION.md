@@ -17,7 +17,7 @@ AAA silicon never reached a finished production stepping. Behaviour not fixed in
 - `$DFF200-$DFF7FC`: AAA longword registers
 - `$DFF800-$DFFFFC`: CLUT
 
-MONITORID reports `$0AAA`. Classic VPOSR/DENISEID stay Alice/Lisa compatible so Kickstart 3.1 can boot. The Kickstart file is never written; the copy in memory gets the screen mode module described below and a corrected checksum.
+MONITORID reports `$0AAA`. Classic VPOSR/DENISEID stay Alice/Lisa compatible so Kickstart 3.1 can boot. The Kickstart file is never written; the copy in memory gets the module described below and a corrected checksum.
 
 ## Compatibility
 
@@ -41,6 +41,41 @@ Monica mode 7 (planar, 1 to 8 planes, classic palette and sprite 0 as the pointe
 `patch_workbench_disk_for_aaa` does the first-start setup of the Workbench disk through `FfsVolume`, which keeps all changes in memory until they are complete. It handles RDB disks with FFS partitions (DOS\1, DOS\3) and 512-byte blocks. Other disks, write-protected disks and volumes that still need validating are left alone.
 
 The classic chipset needed these parts for the ECS/AGA monitor drivers: beam counters that stop on external sync without a genlock (Kickstart otherwise assumes a genlock and hides those modes), FMODE BSCAN2/SSCAN2 scan doubling, and fields that keep alternating when BEAMCON0 LOLDIS is set.
+
+## Memory
+
+`guest/aaamodes/memory.c` is a second resident in the same module. It runs when the expansion boards have their addresses. Kickstart 3.1 places Zorro III boards only between `$40000000` and `$7FFFFFFF`, and one board holds at most 1 GB. So with this patch the emulator has no Zorro III RAM board. The module looks for free 16 MB areas in `$10000000`-`$7FFFFFFF`, has RAM put there, and adds it to exec's memory list. It uses one more register of this project:
+
+| `$DFF498` | |
+| --- | --- |
+| read | bits 31-16: MB of Chip RAM above 2 MB; bits 15-0: 16 MB pieces of Fast RAM not in use yet |
+| write `area << 24 \| n` | put n pieces at the 16 MB area and those after it; areas `$10`-`$7F` |
+| write `$02000000` | show the Chip RAM above 2 MB at `$02200000` instead of `$80000000` |
+| write 0 | take everything away again; the module does this first, for a warm start |
+
+The lower 24 bits of an address at `$02200000` are the chips' own address for that memory. The copper, sprites, bitplanes and Paula accept all 24 bits when the AAA chips are on. This Chip RAM has the lowest priority, so software that only knows 2 MB is not given it first.
+
+## Large disks
+
+The third resident, `guest/aaamodes/scsi64.c`, patches the `scsi.device` of the A4091. It adds TD64 (commands 24-27) and the new style commands (`NSCMD_TD_READ64` and so on). Old and new reads and writes go to the board's disk port:
+
+| Board + | |
+| --- | --- |
+| `$A00000` | reads `GT64` |
+| `$A00010 + 4n` | reads 1 if SCSI unit n is a disk. Writing the address of an IOStdReq does the transfer and sets `io_Actual` and `io_Error` |
+
+`patch_filesystem` in `aaa_patch.cpp` changes the ROM filesystem (FFS 40.1). It recognises each step by its code, and changes nothing unless every one is found as often as expected:
+
+- The byte address of a block, in two places, and the command: 64 bits, with TD64 when the upper half is not zero.
+- The number of a bitmap block: unsigned and 32 bits. The original used a signed 16-bit number, which goes wrong from 17 GB with 512-byte blocks.
+
+`patch_volume_title` does the same for the title of Workbench's disk windows, which showed only the remainder above 4 GB.
+
+`Gvp::read_target_bytes` corrects the partition table while the guest reads it. It lifts "do not mount" from partitions beyond 4 GB, and the "last disk" flags when another disk follows. The file is not changed by this. A disk image whose file is shorter than its partition table says has its full size, and the file grows when needed.
+
+`guest/disktools` has the patches for HDToolBox, Format and Info of Workbench 3.1. `patch_disk_tool` applies them only to files with the expected size and hash.
+
+`format_new_workbench_partitions` formats the other partitions of a Workbench disk if they have never been used. So an `.hdz` can leave out everything behind the first partition.
 
 ## Scrolling, sprites and Mary DMA
 
@@ -79,7 +114,7 @@ As in Paula, a channel takes its address and length when it is switched on and a
 
 ## AAABoing
 
-The source is in `guest/boing`. `guest/build.sh` builds the program and its icon into `src/host/aaa_boing_demo.inc`, and `patch_workbench_disk_for_aaa` adds them to the Workbench disk. The backdrops are in `backdrops.h` and the tunes in `music.h`; both are drawn and played from code. An unchanged earlier version of the demo on the disk is replaced (`update_demo`); add the size and FNV-1a hash of each released version there.
+The source is in `guest/boing`. `guest/build.sh` builds the program and its icon into `src/host/aaa_boing_demo.inc`, and `patch_workbench_disk_for_aaa` adds them to the Workbench disk. The backdrops are in `backdrops.h` and the tunes in `music.h`; both are drawn and played from code. An unchanged earlier version of the demo on the disk is replaced (`update_files`); add the size and FNV-1a hash of each released version there.
 
 The CPU cannot redraw a large display for every frame, so the chips do the motion:
 
@@ -88,6 +123,8 @@ The CPU cannot redraw a large display for every frame, so the chips do the motio
 - Trees, fish and planets are sprites as well, two in front of the ball and three behind it.
 - The bounce is a 16-bit sample that already contains its echoes, which alternate between left and right.
 
-All of that runs in a vertical blank server while the main program draws the next mode into a second buffer. The demo uses the Chip RAM above 2 MB, at `$80000000`, which AmigaOS does not manage.
+All of that runs in a vertical blank server while the main program draws pictures.
+
+The demo keeps little in Chip RAM: only the picture on the display, in its exact size, and the sprites and samples. Pictures are drawn in Fast RAM and stay there, up to three quarters of what is free; the ones not used for longest go first. While nothing else is to do, it draws the likely next modes and then all others, at a low task priority. To show a picture it is copied with `Copy64Ext` of `68060.library`, or with exec when there is none. Chip RAM comes from exec; on a system that does not manage the part above 2 MB, the demo manages that part itself.
 
 The lettering comes from DejaVu Sans Bold, which may be used and redistributed freely (Bitstream Vera licence). `assets.py` generates it, the bounce and the tables.

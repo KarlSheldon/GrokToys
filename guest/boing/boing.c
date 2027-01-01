@@ -38,13 +38,14 @@ typedef long LONG;
 #define SPRCPT REG(0x680)
 #define CON_SCROLL_WRAP_SPRITES_LINES_CLUT 0xF800UL
 
-/* Chip RAM above 2 MB: the CPU sees it at $80000000, the chips at $200000. The
- * system does not manage it. */
+/* Chip RAM above 2 MB: where the Kickstart is patched for it, exec has it in its list, and
+ * an address without its upper 8 bits is the one for the chips. Otherwise the CPU sees it at
+ * $80000000, the chips at $200000, and the system does not manage it. */
 #define HIGH 0x80000000UL
 #define HIGH_SIZE 0x00E00000UL
-#define DMA(p) ((ULONG)(p) - HIGH + 0x200000UL)
-#define ARENA_SIZE 0x00590000UL /* one picture and its sprites; there are two */
-#define TEXT_SIZE 0x000A8000UL  /* one scroll text; there are three */
+#define HIGH_IS_MANAGED (REG(0x498) >> 16)
+#define DMA(p) ((ULONG)(p) >= HIGH ? (ULONG)(p) - HIGH + 0x200000UL : (ULONG)(p) & 0xFFFFFFUL)
+#define TEXT_MAX 0x000A8000UL /* bytes in one scroll text */
 #define ECHO_LEN 62000
 
 extern ULONG lib_call(void *base, LONG offset, const ULONG *regs);
@@ -134,6 +135,8 @@ struct Scene {
   ULONG stride, plane;  /* bytes from row to row and from plane to plane */
   UBYTE *bits;
   ULONG *lines[2]; /* BPLLINE tables */
+  UBYTE *chip;     /* Chip RAM with the bitmap, the sprites of the backdrop, the ball and its shadow */
+  ULONG chip_size, drawn_size, text_size; /* all of that, its part that a struct Picture has, and the text */
   ULONG clut[256], materials[MATERIALS * 12];
   UBYTE *images[NIMAGES];
   UWORD imagew[NIMAGES], imageh[NIMAGES];
@@ -456,6 +459,7 @@ static void draw_peaks(ULONG y, ULONG n, ULONG top, ULONG bottom, ULONG body, UL
 /* ---- keys: a press also interrupts the drawing of a picture ---- */
 
 static UBYTE *window;
+static void *this_task;
 static ULONG size, format, scenery, quit; /* what the user wants */
 static ULONG music_off;
 
@@ -484,10 +488,16 @@ static void read_keys(void) {
   }
 }
 
-/* Has the user asked for something other than this picture? */
+static ULONG wanted(const struct Scene *s) {
+  return s && s->size == &sizes[size] && s->format == &formats[format] && s->backdrop == &backdrops[scenery];
+}
+
+/* Has the user asked for something other than this picture, or than the one on the display
+ * while this one is drawn ahead of time? */
+static const struct Scene *ahead_of;
 static ULONG interrupted(const struct Scene *s) {
   read_keys();
-  return quit || s->size != &sizes[size] || s->format != &formats[format] || s->backdrop != &backdrops[scenery];
+  return quit || !(wanted(s) || wanted(ahead_of));
 }
 
 /* ---- pictures ---- */
@@ -624,6 +634,9 @@ static const UBYTE *glyph(char c, ULONG font, ULONG *w) {
   return assets + bits + t[i * 2 + 1];
 }
 
+static void *chip_alloc(ULONG bytes);
+static void chip_free(void *p, ULONG bytes);
+
 static void draw_text(struct Scene *s) {
   ULONG font = s->size->font, rep = s->size->xrep, drop = font / 16, w, x, y, k, pen = 0, total = drop * rep;
   const char *c;
@@ -633,8 +646,14 @@ static void draw_text(struct Scene *s) {
   }
   total = (total + 3) & ~3UL;
   s->texth = font + drop;
-  if (total * s->texth > TEXT_SIZE) total = TEXT_SIZE / s->texth & ~3UL;
+  if (total * s->texth > TEXT_MAX) total = TEXT_MAX / s->texth & ~3UL;
   s->textw = total;
+  s->text_size = total * s->texth;
+  s->text = chip_alloc(s->text_size);
+  if (!s->text) { /* the demo goes on without it */
+    s->text_size = s->textw = s->texth = 0;
+    return;
+  }
   fill_bytes(s->text, total * s->texth, 0, 0);
   for (c = message; *c; ++c) {
     const UBYTE *g = glyph(*c, font, &w);
@@ -805,10 +824,11 @@ void vblank(void) {
 
 /* The bounce and seven echoes, each softer and duller, left and right in turn. */
 static void make_sound(void) {
-  static LONG left[ECHO_LEN], right[ECHO_LEN];
+  LONG *left = (LONG *)CALL(SysBase, -198, ECHO_LEN * 8, 0), *right = left + ECHO_LEN; /* only for a moment */
   static WORD wave[SOUND_LEN * 2];
   const WORD *in = T16(A_SOUND);
   LONG i, k, n = SOUND_LEN * 2, delay = 7600;
+  if (!left) return;
   for (i = 0; i < ECHO_LEN; ++i) left[i] = right[i] = 0;
   for (i = 0; i < SOUND_LEN; ++i) {
     wave[i * 2] = in[i];
@@ -830,16 +850,119 @@ static void make_sound(void) {
     ((WORD *)echo_left)[i] = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
     ((WORD *)echo_right)[i] = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
   }
+  CALL(SysBase, -210, ECHO_LEN * 8, 0, 0, 0, 0, (ULONG)left);
+  sound_ready = 1;
 }
 
-/* ---- set up ---- */
+/* ---- memory ----
+ *
+ * Pictures are drawn into Fast RAM and stay there as long as there is room, so a mode or a
+ * backdrop that was on the display before comes back at once. While nobody presses a key, the
+ * pictures that are likely to be next are drawn ahead. Chip RAM only holds what is on the
+ * display, in the size that this mode needs. */
 
-static UBYTE *arena[2], *spare_text, *balls[NSIZES], *shadows[NSIZES];
-static UBYTE *next_free;
-static UBYTE *take(ULONG bytes) {
-  UBYTE *p = next_free;
-  next_free += (bytes + 15) & ~15UL;
-  return p;
+static struct MemHeader { /* of exec, for the Chip RAM that the system does not manage */
+  ULONG succ, pred;
+  UBYTE type, pri;
+  const char *name;
+  UWORD attributes;
+  ULONG first, lower, upper, free;
+} __attribute__((packed)) high_list;
+
+static void *chip_alloc(ULONG bytes) { /* at a multiple of 8 */
+  if (HIGH_IS_MANAGED) return (void *)CALL(SysBase, -198, bytes, 2);
+  return (void *)CALL(SysBase, -186, bytes, 0, 0, 0, (ULONG)&high_list); /* Allocate */
+}
+static void chip_free(void *p, ULONG bytes) {
+  if (!p) return;
+  if (HIGH_IS_MANAGED) CALL(SysBase, -210, bytes, 0, 0, 0, 0, (ULONG)p);
+  else CALL(SysBase, -192, bytes, 0, 0, 0, (ULONG)&high_list, (ULONG)p); /* Deallocate */
+}
+
+/* What stays in Chip RAM all the time */
+static UBYTE *constant;
+#define CONSTANT_SIZE (4 * 4096 + 2 * 1024 + 2 * 2 * ECHO_LEN + 256 + A_MUSIC_END - A_WAVES + 64)
+
+/* 68060.library copies with the 64-bit registers of the 68060-64. */
+static void *lib68060;
+static void copy(UBYTE *to, const UBYTE *from, ULONG bytes) {
+  if (lib68060) {
+    const ULONG at[4] = {0, (ULONG)from, 0, (ULONG)to};
+    ULONG n = bytes >> 3;
+    if (CALL(lib68060, -48, n, 0, 0, 0, (ULONG)at)) {
+      from += n << 3;
+      to += n << 3;
+      bytes &= 7;
+    }
+  }
+  if (bytes) CALL(SysBase, -624, bytes, 0, 0, 0, (ULONG)from, (ULONG)to); /* CopyMem */
+}
+
+/* The ball and its shadow, and where the shadow starts */
+#define SHADOW_AT(s) (((ULONG)(s)->ballw * (s)->ballh + 15) & ~15UL)
+#define BALL_SIZE(s) (SHADOW_AT(s) + (((ULONG)(s)->shadoww * (s)->shadowh + 15) & ~15UL))
+
+struct Picture { /* the bitmap and the sprites of the backdrop follow */
+  struct Picture *next;
+  ULONG bytes, used;
+  struct Scene s;
+};
+#define BITS(p) (((ULONG)((p) + 1) + 15) & ~15UL)
+#define NPICTURES (NSIZES * NFORMATS * NBACKDROPS)
+#define PICTURE(s, f, b) (((b) * NFORMATS + (f)) * NSIZES + (s))
+static struct Picture *pictures[NPICTURES];
+static ULONG fast_reserve, now, no_memory; /* bytes of Fast RAM for other programs; time of use */
+static UBYTE *balls[NSIZES]; /* each with its shadow behind it */
+
+static ULONG picture_of(const struct Scene *s) {
+  return PICTURE(s->size - sizes, s->format - formats, s->backdrop - backdrops);
+}
+
+/* The pictures one key away from this one, and then all others: first the modes with the same
+ * backdrop in the order of the space bar. */
+#define NEARBY (4 + NBACKDROPS)
+static ULONG likely(const struct Scene *s, ULONG n) {
+  ULONG z = s->size - sizes, f = s->format - formats, b = s->backdrop - backdrops, m = f * NSIZES + z;
+  const ULONG modes = NSIZES * NFORMATS;
+  if (n == 0) m = (m + 1) % modes;
+  else if (n == 1) m = (m + modes - 1) % modes;
+  else if (n == 2) m = f * NSIZES + (z + 1) % NSIZES;
+  else if (n == 3) m = (f + 1) % NFORMATS * NSIZES + z;
+  else if (n < NEARBY) b = n - 4;
+  else {
+    m = (m + n - NEARBY) % modes;
+    b = (b + (n - NEARBY) / modes) % NBACKDROPS;
+  }
+  return PICTURE(m % NSIZES, m / NSIZES, b);
+}
+
+static void drop(ULONG n) {
+  struct Picture *p = pictures[n];
+  pictures[n] = 0;
+  CALL(SysBase, -210, p->bytes, 0, 0, 0, 0, (ULONG)p);
+}
+
+/* Fast RAM for a picture. Others have to go for one that the user is waiting for; for one that
+ * is drawn ahead only those that are not as likely to be next. */
+static struct Picture *new_picture(ULONG bytes, ULONG must, ULONG nearby) {
+  for (;;) {
+    ULONG i, n, oldest = NPICTURES;
+    struct Picture *p = 0;
+    if (CALL(SysBase, -216, 0, 4) >= bytes + fast_reserve) p = (struct Picture *)CALL(SysBase, -198, bytes, 4);
+    if (p) return p;
+    if (must || nearby) {
+      for (i = 0; i < NPICTURES; ++i) {
+        if (!pictures[i] || (oldest < NPICTURES && pictures[i]->used >= pictures[oldest]->used)) continue;
+        if (!must) {
+          for (n = 0; n < NEARBY && likely(ahead_of, n) != i; ++n) {}
+          if (n < NEARBY || i == picture_of(ahead_of)) continue;
+        }
+        oldest = i;
+      }
+    }
+    if (oldest < NPICTURES) drop(oldest);
+    else return must ? (struct Picture *)CALL(SysBase, -198, bytes, 0) : 0;
+  }
 }
 
 static char *message_end;
@@ -854,9 +977,15 @@ static void compose(const char *lead, ULONG scenery_first) {
   message_end = p;
 }
 
-static ULONG build_scene(struct Scene *s, const struct Scene *before) { /* 0 when interrupted */
-  const ULONG size_now = size, format_now = format, scenery_now = scenery;
-  const struct Backdrop *b = &backdrops[scenery_now];
+static ULONG images_size(const struct Scene *s) {
+  ULONG i, n = 0;
+  for (i = 0; i < NIMAGES; ++i) n += ((ULONG)XU(s->backdrop->size[i][0]) * YU(s->backdrop->size[i][1]) + 15) & ~15UL;
+  return n;
+}
+
+static void plan(struct Scene *s, ULONG n) { /* everything but the picture */
+  const ULONG size_now = n % NSIZES, format_now = n / NSIZES % NFORMATS;
+  const struct Backdrop *b = &backdrops[n / NSIZES / NFORMATS];
   ULONG i, r, floor_rows, near;
   S = s;
   s->size = &sizes[size_now];
@@ -895,46 +1024,130 @@ static ULONG build_scene(struct Scene *s, const struct Scene *before) { /* 0 whe
   if (format_now == PACKLUT) s->stride = s->bw / 4 * 6;
   else s->stride = s->bw * formats[format_now].bits / 8;
   s->plane = s->stride * s->rows;
-  s->bits = arena[s - scenes];
-  i = format_now == PLANAR ? 8 : format_now == HAM10 ? 10 : format_now == RGB24 ? 3 : 1;
-  if (!draw_picture(s) || !draw_images(s, s->bits + ((i * s->plane + 15) & ~15UL))) return 0;
-
   s->ballh = YU(400);
   s->ballw = XU(400);
   s->shadowh = YU(52);
   s->shadoww = XU(390);
-  if (!balls[size_now]) {
-    UBYTE *ball = next_free;
-    if (!draw_ball(s, ball, s->ballw, s->ballh)) return 0;
-    balls[size_now] = take((ULONG)s->ballw * s->ballh);
-    shadows[size_now] = take((ULONG)s->shadoww * s->shadowh);
-    draw_shadow(shadows[size_now], s->shadoww, s->shadowh);
-  }
-  s->ball = balls[size_now];
-  s->shadow = shadows[size_now];
+  i = format_now == PLANAR ? 8 : format_now == HAM10 ? 10 : format_now == RGB24 ? 3 : 1;
+  s->drawn_size = (i * s->plane + 15) & ~15UL;
+  s->drawn_size += images_size(s);
+  s->chip_size = s->drawn_size + BALL_SIZE(s) + 16;
+}
 
-  if (interrupted(s)) return 0; /* the text below names what the user wants */
-  compose("", before && before->backdrop != b);
-  append(append(append(message_end, "      "), b->tribute),
-         "      SPACE: NEXT MODE   1-9: BACKDROP   S: SIZE   C: COLOURS   M: MUSIC   ESC: EXIT");
-  draw_text(s);
+/* The finished picture, or 0 when interrupted or without memory (no_memory) */
+static struct Picture *get_picture(ULONG n, ULONG must, ULONG nearby) {
+  static struct Scene s;
+  struct Picture *p = pictures[n];
+  no_memory = 0;
+  if (!p) {
+    plan(&s, n);
+    if (!balls[s.size - sizes]) {
+      UBYTE *ball = (UBYTE *)CALL(SysBase, -198, BALL_SIZE(&s), 0);
+      no_memory = !ball;
+      if (!ball) return 0;
+      if (!draw_ball(&s, ball, s.ballw, s.ballh)) {
+        CALL(SysBase, -210, BALL_SIZE(&s), 0, 0, 0, 0, (ULONG)ball);
+        return 0;
+      }
+      draw_shadow(ball + SHADOW_AT(&s), s.shadoww, s.shadowh);
+      balls[s.size - sizes] = ball;
+    }
+    p = new_picture(sizeof(struct Picture) + 16 + s.drawn_size, must, nearby);
+    no_memory = !p;
+    if (!p) return 0;
+    p->bytes = sizeof(struct Picture) + 16 + s.drawn_size;
+    copy((UBYTE *)&p->s, (const UBYTE *)&s, sizeof(s));
+    S = &p->s;
+    S->bits = (UBYTE *)BITS(p);
+    if (!draw_picture(S) || !draw_images(S, S->bits + S->drawn_size - images_size(S))) {
+      CALL(SysBase, -210, p->bytes, 0, 0, 0, 0, (ULONG)p);
+      return 0;
+    }
+    pictures[n] = p;
+  }
+  p->used = ++now;
+  return p;
+}
+
+static void *gfx_base;
+static void wait_frames(void) { /* until the display does not use what was replaced */
+  ULONG i = frames;
+  while (frames - i < 2) CALL(gfx_base, -270); /* WaitTOF */
+}
+
+static void release(struct Scene *s) {
+  chip_free(s->chip, s->chip_size);
+  chip_free(s->text, s->text_size);
+  s->chip = s->text = 0;
+}
+
+/* Copies a picture to Chip RAM and adds the ball: 0 if there is not enough. */
+static ULONG put_up(struct Scene *s, const struct Picture *p) {
+  ULONG *const lines[2] = {s->lines[0], s->lines[1]};
+  ULONG i, moved;
+  copy((UBYTE *)s, (const UBYTE *)&p->s, sizeof(*s));
+  s->lines[0] = lines[0];
+  s->lines[1] = lines[1];
+  s->text = 0;
+  s->chip = chip_alloc(s->chip_size);
+  if (!s->chip) return 0;
+  s->bits = (UBYTE *)(((ULONG)s->chip + 15) & ~15UL);
+  moved = s->bits - p->s.bits;
+  for (i = 0; i < NIMAGES; ++i) s->images[i] += moved;
+  copy(s->bits, p->s.bits, s->drawn_size);
+  s->ball = s->bits + s->drawn_size;
+  s->shadow = s->ball + SHADOW_AT(s);
+  copy(s->ball, balls[s->size - sizes], BALL_SIZE(s));
   return 1;
 }
 
-/* Name the next mode at once: its picture can take a few seconds to draw. */
-static void announce(struct Scene *s) {
+/* Gives the picture on the display the text in message. */
+static void change_text(struct Scene *s) {
   static struct Scene text; /* only its text is used */
+  UBYTE *old = s->text;
+  ULONG old_size = s->text_size;
   text.size = s->size;
-  text.text = spare_text;
-  spare_text = s->text;
-  compose("NEXT: ", s->backdrop != &backdrops[scenery]);
   draw_text(&text);
+  if (!text.text) return;
   current = 0; /* the vertical blank waits while this changes */
   s->text = text.text;
+  s->text_size = text.text_size;
   s->textw = text.textw;
   s->texth = text.texth;
   shown = 0;
   current = s;
+  if (!old) return;
+  wait_frames();
+  chip_free(old, old_size);
+}
+
+static void describe(struct Scene *s, ULONG scenery_first, const char *lead) {
+  if (!wanted(s)) return; /* compose() names what the user wants */
+  compose(lead, scenery_first);
+  append(append(append(message_end, "      "), s->backdrop->tribute),
+         "      SPACE: NEXT MODE   1-9: BACKDROP   S: SIZE   C: COLOURS   M: MUSIC   ESC: EXIT");
+  change_text(s);
+}
+
+/* Name the next mode at once when its picture has to be drawn first: that can take seconds. */
+static void announce(struct Scene *s) {
+  compose("NEXT: ", s->backdrop != &backdrops[scenery]);
+  change_text(s);
+}
+
+/* Nobody has pressed a key: draw what may be next, and sleep when all is there. */
+static void draw_ahead(const struct Scene *s) {
+  ULONG n, pri, i = 0;
+  pri = CALL(SysBase, -300, -1, 0, 0, 0, 0, (ULONG)this_task); /* SetTaskPri: other programs go first */
+  ahead_of = s;
+  while (!interrupted(s) && wanted(s) && i < NEARBY + NPICTURES) {
+    n = likely(s, i);
+    if (!pictures[n] && !get_picture(n, 0, i < NEARBY) && !no_memory) continue;
+    ++i;
+  }
+  ahead_of = 0;
+  CALL(SysBase, -300, pri, 0, 0, 0, 0, (ULONG)this_task);
+  if (!interrupted(s)) CALL(SysBase, -384, 0, 0, 0, 0, *(ULONG *)(window + 86)); /* WaitPort */
 }
 
 static void make_ball_colours(void) {
@@ -970,6 +1183,7 @@ void demo_main(void) {
   static UBYTE server[22];
   void *gfx, *intuition;
   UBYTE *screen = 0, *blank = 0;
+  struct Picture *first;
   ULONG i, n = 0;
 
   intuition = (void *)CALL(SysBase, -552, 39, 0, 0, 0, 0, (ULONG)"intuition.library");
@@ -979,29 +1193,46 @@ void demo_main(void) {
     tell(intuition, "This demo needs the AAA/Nyx chipset\nof a newer GrokToys Ai-AAA.");
     goto out;
   }
-  if (!high_memory_is_free()) {
+  if (!HIGH_IS_MANAGED && !high_memory_is_free()) {
     tell(intuition, "This demo needs 16 MB of AAA Chip RAM,\nnot used by another program.");
     goto out;
   }
 
-  next_free = (UBYTE *)HIGH;
-  for (i = 0; i < 2; ++i) {
-    arena[i] = take(ARENA_SIZE);
-    scenes[i].text = take(TEXT_SIZE);
-    scenes[i].lines[0] = (ULONG *)take(1024 * 4);
-    scenes[i].lines[1] = (ULONG *)take(1024 * 4);
-    palettes[i] = (ULONG *)take(1024);
+  if (!HIGH_IS_MANAGED) { /* one free piece */
+    high_list.attributes = 2;
+    high_list.first = high_list.lower = HIGH;
+    high_list.upper = HIGH + HIGH_SIZE;
+    high_list.free = HIGH_SIZE;
+    ((ULONG *)HIGH)[0] = 0;
+    ((ULONG *)HIGH)[1] = HIGH_SIZE;
   }
-  spare_text = take(TEXT_SIZE);
-  echo_left = take(ECHO_LEN * 2);
-  echo_right = take(ECHO_LEN * 2);
-  silence = take(256);
-  instruments = take(A_MUSIC_END - A_WAVES);
+  constant = chip_alloc(CONSTANT_SIZE);
+  if (!constant) {
+    tell(intuition, "No free Chip RAM for the sound.");
+    goto out;
+  }
+  {
+    UBYTE *at = (UBYTE *)(((ULONG)constant + 15) & ~15UL);
+    for (i = 0; i < 4; ++i, at += 4096) scenes[i >> 1].lines[i & 1] = (ULONG *)at;
+    for (i = 0; i < 2; ++i, at += 1024) palettes[i] = (ULONG *)at;
+    instruments = at;
+    silence = at + A_MUSIC_END - A_WAVES;
+    echo_left = silence + 256;
+    echo_right = echo_left + ECHO_LEN * 2;
+  }
+  this_task = (void *)CALL(SysBase, -294);
+  gfx_base = gfx;
+  lib68060 = (void *)CALL(SysBase, -552, 46, 0, 0, 0, 0, (ULONG)"68060.library");
+  fast_reserve = CALL(SysBase, -216, 0, 4) / 4; /* a quarter stays free */
   for (i = 0; i < (A_MUSIC_END - A_WAVES) / 4; ++i) ((ULONG *)instruments)[i] = ((const ULONG *)(assets + A_WAVES))[i];
   fill_bytes(silence, 256, 0, 0);
 
   make_ball_colours();
-  build_scene(&scenes[0], 0); /* Workbench stays visible until this is ready */
+  first = get_picture(0, 1, 0); /* Workbench stays visible until this is ready */
+  if (!first || !put_up(&scenes[0], first)) {
+    tell(intuition, "Not enough free Chip RAM. Please close\nother programs or screens.");
+    goto out;
+  }
 
   /* An ordinary screen in front keeps Workbench away, and its window gets the keys. */
   {
@@ -1036,23 +1267,43 @@ void demo_main(void) {
   CALL(SysBase, -168, 5, 0, 0, 0, 0, (ULONG)server); /* AddIntServer(INTB_VERTB) */
 
   MARYCON = 0x4D415259; /* 'MARY' */
+  describe(&scenes[0], 0, "");
   make_sound();
-  sound_ready = 1;
 
   while (!quit) {
-    if (!interrupted(current)) {
-      CALL(SysBase, -384, 0, 0, 0, 0, *(ULONG *)(window + 86)); /* WaitPort */
+    const char *lead = "";
+    struct Picture *p;
+    if (!interrupted(&scenes[n])) {
+      draw_ahead(&scenes[n]);
       continue;
     }
     if (quit) break;
-    announce(&scenes[n]);
-    if (!build_scene(&scenes[n ^ 1], &scenes[n])) continue;
+    i = PICTURE(size, format, scenery);
+    if (!pictures[i]) announce(&scenes[n]);
+    p = get_picture(i, 1, 0);
+    if (!p && !no_memory) continue;
+    if (!p || !put_up(&scenes[n ^ 1], p)) {
+      /* Not enough Chip RAM for both: the old one goes first. */
+      current = 0;
+      shown = 0;
+      BPLCON = 0;
+      wait_frames();
+      release(&scenes[n]);
+      if (!p || !put_up(&scenes[n ^ 1], p)) { /* nor for this one alone */
+        do {
+          size = format = 0;
+          p = get_picture(PICTURE(0, 0, scenery), 1, 0);
+        } while (!p && !no_memory && !quit);
+        if (!p || !put_up(&scenes[n ^ 1], p)) break;
+        lead = "NOT ENOUGH MEMORY FOR THAT MODE  -  ";
+      }
+    }
     n ^= 1;
     current = &scenes[n];
-    i = frames; /* the other picture is free once this one is on */
-    while (frames - i < 2) CALL(gfx, -270); /* WaitTOF */
+    wait_frames();
+    release(&scenes[n ^ 1]); /* the display has changed over */
+    describe(&scenes[n], scenes[n].backdrop != scenes[n ^ 1].backdrop, lead);
   }
-
   CALL(SysBase, -174, 5, 0, 0, 0, 0, (ULONG)server); /* RemIntServer */
   for (i = 0; i < 8; ++i) AUD(i, 0x14) = 0;
   BPLCON = 0;
@@ -1063,6 +1314,17 @@ out:
   }
   if (screen) CALL(intuition, -66, 0, 0, 0, 0, (ULONG)screen);
   if (blank) CALL(SysBase, -210, 16, 0, 0, 0, 0, (ULONG)blank);
+  release(&scenes[0]);
+  release(&scenes[1]);
+  chip_free(constant, CONSTANT_SIZE);
+  for (i = 0; i < NPICTURES; ++i) {
+    if (pictures[i]) drop(i);
+  }
+  for (i = 0; i < NSIZES; ++i) {
+    plan(&scenes[0], i);
+    if (balls[i]) CALL(SysBase, -210, BALL_SIZE(&scenes[0]), 0, 0, 0, 0, (ULONG)balls[i]);
+  }
+  if (lib68060) CALL(SysBase, -414, 0, 0, 0, 0, 0, (ULONG)lib68060);
   if (gfx) CALL(SysBase, -414, 0, 0, 0, 0, 0, (ULONG)gfx);
   if (intuition) CALL(SysBase, -414, 0, 0, 0, 0, 0, (ULONG)intuition);
 }

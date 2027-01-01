@@ -8,6 +8,8 @@ namespace a500 {
 
 struct AaaPatchReport {
   bool applied = false;
+  bool large_disks = false;    // the filesystem in this Kickstart reaches beyond 4 GB
+  bool large_memory = false;   // it asks for the RAM that AmigaOS would not find by itself
   uint32_t module_offset = 0;  // offset of the aaamodes resident inside the image
   std::string message;
 };
@@ -17,6 +19,10 @@ struct AaaPatchReport {
 // native AAA/Nyx screen modes with graphics.library, so they appear in the
 // standard ScreenMode preferences. Only the copy in memory changes; the ROM
 // file is never written.
+// The module also gives the scsi.device of an A4091 the 64-bit commands and fast transfers
+// (guest/aaamodes/scsi64.c), and the ROM filesystem is changed to use them, so partitions can
+// lie and reach beyond the first 4 GB of a disk. And it adds the machine's RAM to exec's memory
+// list: everything that fits below $80000000, and the AAA Chip RAM above 2 MB (memory.c).
 AaaPatchReport patch_kickstart_for_aaa(std::vector<uint8_t>& kick);
 
 // Generate real AmigaOS 68k hunk binaries for the GrokToys Ai-AAA environment:

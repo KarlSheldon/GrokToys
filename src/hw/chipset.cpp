@@ -13,6 +13,7 @@ Chipset::Chipset(Machine& m) : m_(m), fb_(MAX_FB_W * MAX_FB_H, 0) {
 }
 
 void Chipset::reset() {
+  chip_mask_ = m_.agnus_dma_mask() | 0x1FFFFEu;
   std::memset(r_, 0, sizeof(r_));
   std::memset(palette_rgb_, 0, sizeof(palette_rgb_));
   std::memset(palette_ehb_, 0, sizeof(palette_ehb_));
@@ -370,7 +371,7 @@ void Chipset::poke_custom(uint16_t off, uint16_t value) {
         Audio& a = aud_[ch];
         a.dma_on = true;
         a.manual_active = false;
-        a.ptr = a.lc & 0x1FFFFEu;
+        a.ptr = a.lc & chip_mask_;
         a.words_left = a.llen ? a.llen : (a.len ? a.len : 65536u);
         a.period_cnt = 1;
         a.byte_phase = 0;
@@ -444,7 +445,7 @@ void Chipset::poke_custom(uint16_t off, uint16_t value) {
     return;
   }
   if (off == 0x088) {
-    cop_pc_ = ((static_cast<uint32_t>(r16(0x080)) << 16) | r16(0x082)) & 0x1FFFFEu;
+    cop_pc_ = ((static_cast<uint32_t>(r16(0x080)) << 16) | r16(0x082)) & chip_mask_;
     cop_wait_ = false;
     cop_halted_ = false;
     cop_skip_ = false;
@@ -452,7 +453,7 @@ void Chipset::poke_custom(uint16_t off, uint16_t value) {
     return;
   }
   if (off == 0x08A) {
-    cop_pc_ = ((static_cast<uint32_t>(r16(0x084)) << 16) | r16(0x086)) & 0x1FFFFEu;
+    cop_pc_ = ((static_cast<uint32_t>(r16(0x084)) << 16) | r16(0x086)) & chip_mask_;
     cop_wait_ = false;
     cop_halted_ = false;
     cop_skip_ = false;
@@ -552,7 +553,7 @@ void Chipset::poke_custom(uint16_t off, uint16_t value) {
     int sub = (off - 0x0A0) % 0x10;
     if (sub == 0 || sub == 2) {
       aud_[ch].lc = ((static_cast<uint32_t>(r16(0x0A0 + ch * 0x10)) << 16) |
-                     r16(0x0A2 + ch * 0x10)) & 0x1FFFFEu;
+                     r16(0x0A2 + ch * 0x10)) & chip_mask_;
       if (!aud_[ch].dma_on) aud_[ch].ptr = aud_[ch].lc;
     } else if (sub == 4) {
       aud_[ch].len = value;
@@ -816,7 +817,7 @@ bool Chipset::copper_step() {
   cop_fetch_phase_ = 0;    // Second word fetch (even slot 2 of 2) -> execute instruction
   uint16_t w1 = m_.chip_read16(cop_pc_);
   uint16_t w2 = m_.chip_read16(cop_pc_ + 2);
-  cop_pc_ = (cop_pc_ + 4) & 0x1FFFFEu;
+  cop_pc_ = (cop_pc_ + 4) & chip_mask_;
   if (cop_skip_) {
     cop_skip_ = false;
     return true;
@@ -1542,12 +1543,12 @@ void Chipset::audio_clock() {
         if (a.byte_phase == 0) {
           if (a.words_left == 0) {
             a.words_left = a.llen ? a.llen : (a.len ? a.len : 65536u);
-            a.ptr = a.lc & 0x1FFFFEu;
+            a.ptr = a.lc & chip_mask_;
             intreq = static_cast<uint16_t>(intreq | (0x0080u << i));
           }
           if (a.words_left > 0) {
             a.cur = m_.chip_read16(a.ptr);
-            a.ptr = (a.ptr + 2) & 0x1FFFFEu;
+            a.ptr = (a.ptr + 2) & chip_mask_;
             --a.words_left;
           }
           a.sample = static_cast<int8_t>(a.cur >> 8);
@@ -1710,7 +1711,7 @@ void Chipset::color_clock() {
       active_spr_mask_ = 0;
       intreq = static_cast<uint16_t>(intreq | 0x0020);  // VERTB
       if ((dmacon & 0x0280) == 0x0280) {
-        cop_pc_ = ((static_cast<uint32_t>(r16(0x080)) << 16) | r16(0x082)) & 0x1FFFFEu;
+        cop_pc_ = ((static_cast<uint32_t>(r16(0x080)) << 16) | r16(0x082)) & chip_mask_;
         cop_wait_ = false;
         cop_halted_ = false;
         cop_skip_ = false;

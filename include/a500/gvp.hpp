@@ -61,6 +61,9 @@ class Gvp {
   }
   bool target_active(int id) const { return id >= 0 && id < 8 && latched_[id]; }
   uint32_t hdf_bytes() const { return target_bytes(0); }
+  // One transfer of whole sectors for the A4091's disk port. Returns 0 or the error
+  // number of an Amiga disk driver.
+  int8_t transfer_target(int id, uint64_t off, uint8_t* buf, size_t n, bool write);
   uint8_t exec_target_cdb(int id, const uint8_t* cdb, int cdb_len,
                           const uint8_t* data_out, size_t out_len,
                           std::vector<uint8_t>& data_in);
@@ -125,6 +128,10 @@ class Gvp {
   bool scsi_configured() const { return scsi_.configured; }
   bool ram_configured() const { return ram_.configured; }
   int ram_mb() const { return ram_mb_; }
+  // Partitions beyond the first 4 GB may be marked "do not mount" on the disk, because a system
+  // without 64-bit disk access would write over the start of the disk. This lifts the mark. It also lets the driver find a
+  // disk behind one that says it is the last.
+  void set_large_disks(bool on) { large_disks_ = on; }
   void set_boot_from_df0(bool on) { boot_from_df0_ = on; }
   bool boot_from_df0() const { return boot_from_df0_; }
 
@@ -219,6 +226,7 @@ class Gvp {
   bool cdtv_first_status_after_reset_ = true;
   bool cdtv_disc_announced_ = false;
   bool boot_from_df0_ = false;
+  bool large_disks_ = false;
 
   uint8_t cdtv_status_byte() const;
   void cdtv_exec_cmd();

@@ -4,8 +4,10 @@
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include <string_view>
 
 #include "a500/aaa_patch.hpp"
+#include "a500/disk_tools_patch.hpp"
 #include "a500/ffs_volume.hpp"
 
 namespace a500 {
@@ -76,35 +78,53 @@ void patch_volume(FfsVolume& vol, AaaDiskReport& report) {
   report.message = "Workbench disk set up: " + std::to_string(report.added.size()) + " files added";
 }
 
-// An earlier version of the demo that is still as the emulator wrote it becomes the current one.
-void update_demo(FfsVolume& vol, AaaDiskReport& report) {
+// Files that an earlier version put on the disk give way to the ones of this version, unless
+// the user has changed them.
+bool replace_known(FfsVolume& vol, const char* path, const std::vector<uint8_t>& now) {
   struct Known {
+    const char* path;
     uint32_t size;
     uint64_t fnv1a;
   };
-  static constexpr Known kEarlier[] = {{108584, 0x01153225903ABD1Full}};  // one backdrop, no music
-  const auto file = vol.find("AAABoing");
+  static constexpr Known kEarlier[] = {
+      {"AAABoing", 108584, 0x01153225903ABD1Full},  // one backdrop, no music
+      {"AAABoing", 251488, 0x572D42F3F4756026ull},  // drew every picture again
+      {"Libs/68060.library", 496, 0xA32B716034464C83ull},
+  };
+  const auto file = vol.find(path);
+  if (!file || file.is_dir) return false;
   for (const Known& known : kEarlier) {
-    if (!file || file.is_dir || file.size != known.size) continue;
+    if (std::string_view(known.path) != path || file.size != known.size) continue;
     uint64_t hash = 0xCBF29CE484222325ull;
     for (const uint8_t b : vol.read(file)) hash = (hash ^ b) * 0x100000001B3ull;
     if (hash != known.fnv1a) continue;
-    vol.replace_file(file, aaa_boing_demo(), amiga_now());
-    vol.commit();
+    vol.replace_file(file, now, amiga_now());
+    return true;
+  }
+  return false;
+}
+
+void update_files(FfsVolume& vol, AaaDiskReport& report) {
+  if (!vol.bitmap_valid()) return;
+  const bool demo = replace_known(vol, "AAABoing", aaa_boing_demo());
+  const bool library = replace_known(vol, "Libs/68060.library", build_68060_library());
+  if (!demo && !library) return;
+  vol.commit();
+  report.applied = true;
+  if (demo) {
     report.added.push_back("AAABoing");
-    report.applied = true;
     report.message += "; AAABoing demo updated";
-    return;
+  }
+  if (library) {
+    report.added.push_back("Libs/68060.library");
+    report.message += "; 68060.library updated";
   }
 }
 
 // The demo has its own marker, so disks that an earlier version set up get it too.
 void add_demo(FfsVolume& vol, AaaDiskReport& report) {
   if (!vol.bitmap_valid()) return;
-  if (vol.find(kDemoMarker)) {
-    update_demo(vol, report);
-    return;
-  }
+  if (vol.find(kDemoMarker)) return;
   const auto now = amiga_now();
   std::vector<std::string> added;
   if (vol.add_file("AAABoing", aaa_boing_demo(), 0, now)) added.push_back("AAABoing");
@@ -119,7 +139,32 @@ void add_demo(FfsVolume& vol, AaaDiskReport& report) {
   report.message += "; AAABoing demo added";
 }
 
+// Repairs for disks above 4 GB in Workbench's own disk programs, on disks that were set up before
+// too. Only files that are exactly what Commodore shipped are changed.
+void update_disk_tools(FfsVolume& vol, AaaDiskReport& report) {
+  if (!vol.bitmap_valid()) return;
+  std::string names;
+  for (const char* path : {"Tools/HDToolBox", "System/Format", "C/Info"}) {
+    const auto file = vol.find(path);
+    if (!file || file.is_dir) continue;
+    const auto patched = patch_disk_tool(vol.read(file));
+    if (patched.empty()) continue;
+    vol.replace_file(file, patched, file.date);
+    names += (names.empty() ? "" : ", ") + file.name;
+  }
+  if (names.empty()) return;
+  vol.commit();
+  report.applied = true;
+  report.message += "; " + names + " patched for large disks";
+}
+
 }  // namespace
+
+std::string format_new_workbench_partitions(const std::string& hdf_path) {
+  std::string names;
+  for (const auto& name : format_blank_partitions(hdf_path, amiga_now())) names += (names.empty() ? "" : ", ") + name;
+  return names.empty() ? names : "new partition formatted: " + names;
+}
 
 AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path) {
   AaaDiskReport report;
@@ -140,8 +185,15 @@ AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path) {
     try {
       FfsVolume vol(hdf_path, i);
       add_demo(vol, report);
+      update_files(vol, report);
     } catch (const std::exception& e) {
       report.message += std::string("; AAABoing demo not added: ") + e.what();
+    }
+    try {
+      FfsVolume vol(hdf_path, i);
+      update_disk_tools(vol, report);
+    } catch (const std::exception& e) {
+      report.message += std::string("; disk programs not patched: ") + e.what();
     }
     return report;
   }

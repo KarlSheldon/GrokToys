@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <istream>
 #include <string>
 
 namespace a500 {
@@ -20,5 +22,11 @@ HdImage open_hd_image(const std::string& path);
 
 // Whether open_hd_image made this path.
 bool is_unpacked_hd_image(const std::string& path);
+
+// Let the zeros of a file take no space. Returns false where the file system cannot do that.
+bool allow_holes(const std::string& path);
+
+// The size of the whole disk according to its Rigid Disk Block, or 0 without one.
+uint64_t rdb_disk_bytes(std::istream& in);
 
 }  // namespace a500

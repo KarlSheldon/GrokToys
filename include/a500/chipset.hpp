@@ -74,8 +74,8 @@ class Chipset {
   uint8_t bplam() const { return bplam_; }
   int bpl_fetch_words() const { return bpl_fetch_words_; }
   uint16_t custom_reg16(int off) const { return r_[(off & 0x1FE) >> 1]; }
-  uint32_t cop1lc() const { return ((static_cast<uint32_t>(r_[0x080 >> 1]) << 16) | r_[0x082 >> 1]) & 0x1FFFFEu; }
-  uint32_t cop2lc() const { return ((static_cast<uint32_t>(r_[0x084 >> 1]) << 16) | r_[0x086 >> 1]) & 0x1FFFFEu; }
+  uint32_t cop1lc() const { return ((static_cast<uint32_t>(r_[0x080 >> 1]) << 16) | r_[0x082 >> 1]) & chip_mask_; }
+  uint32_t cop2lc() const { return ((static_cast<uint32_t>(r_[0x084 >> 1]) << 16) | r_[0x086 >> 1]) & chip_mask_; }
   uint32_t cop_pc() const { return cop_pc_; }
 
   // The mouse pointer (sprite 0) as the copper list set it up for this frame,
@@ -170,6 +170,7 @@ class Chipset {
 
   // Copper state
   uint32_t cop_pc_ = 0;
+  uint32_t chip_mask_ = 0x1FFFFEu;  // for the copper and audio pointers: 2 MB, 16 MB with AAA
   bool cop_wait_ = true;
   bool cop_halted_ = false;
   uint16_t cop_wait_pos_ = 0;

@@ -2,6 +2,7 @@
 #include "a500/aaa_disk_patch.hpp"
 #include "a500/aaa_patch.hpp"
 #include "a500/disk_image.hpp"
+#include "a500/disk_tools_patch.hpp"
 #include "a500/ffs_volume.hpp"
 #include "a500/gzip.hpp"
 #include "a500/hdz_image.hpp"
@@ -228,6 +229,257 @@ static void write32(a500::Machine& mac, uint32_t addr, uint32_t v) {
 }
 
 // Mode 7: an Amiga BitMap with the classic palette and sprite 0 as the pointer.
+// The steps of Kickstart 3.1's filesystem that the patch replaces, once each or twice, as in the ROM.
+static std::vector<std::pair<size_t, std::vector<uint8_t>>> add_filesystem(std::vector<uint8_t>& kick) {
+  const std::vector<uint8_t> offset = {0x32, 0x2D, 0x00, 0x9E, 0xE3, 0xA8, 0xD0, 0xAD, 0x00, 0xA0, 0x23, 0x40, 0x00, 0x2C};
+  const std::vector<uint8_t> do_io = {0x4E, 0xAE, 0xFE, 0x38, 0x20, 0x1F};
+  const std::vector<uint8_t> place = {0x80, 0xED, 0x00, 0xB8, 0xE5, 0x48, 0x24, 0x6D, 0x00, 0xAC, 0xD4, 0xC0};
+  const std::vector<uint8_t> bytes = {0x30, 0x2D, 0x00, 0xBA, 0x48, 0xC0, 0xE5, 0x88};
+  const std::vector<uint8_t> count = {0x3B, 0x40, 0x00, 0xBA, 0x48, 0xC0, 0xE5, 0x88};
+  const std::vector<uint8_t> bits = {0x30, 0x2D, 0x00, 0xB8, 0x48, 0xC0};
+  const std::vector<std::pair<size_t, std::vector<uint8_t>>> steps = {
+      {0x10032, offset}, {0x10100, offset}, {0x10000, do_io}, {0x10200, place}, {0x10220, place},
+      {0x10240, bytes},  {0x10260, bytes},  {0x10280, count}, {0x102A0, bits},  {0x102C0, bits}};
+  for (const auto& [at, code] : steps) std::copy(code.begin(), code.end(), kick.begin() + static_cast<std::ptrdiff_t>(at));
+  return steps;
+}
+
+static void test_filesystem_patch() {
+  auto kick = fake_kickstart();
+  const auto steps = add_filesystem(kick);
+  const auto before = kick;
+  const auto r = a500::patch_kickstart_for_aaa(kick);
+  expect(r.applied && r.large_disks && rom_sum(kick) == 0xFFFFFFFFu, "the ROM filesystem is patched for large disks");
+  const int vectors[] = {0, 1, 2, 3, 3, 4, 4, 5, 6, 6};
+  bool calls = true, rest = true;
+  auto unpatched = kick;
+  for (size_t i = 0; i < steps.size(); ++i) {
+    const auto& [at, code] = steps[i];
+    const uint32_t to = be32(kick, at + 2);
+    const size_t vector = r.module_offset + 84 + 4 * static_cast<size_t>(vectors[i]);
+    // jsr to a vector, which is a bra.w into the module; nops fill the rest
+    calls = calls && kick[at] == 0x4E && kick[at + 1] == 0xB9 && to == 0x00F80000u + vector && kick[vector] == 0x60 && kick[vector + 1] == 0;
+    for (size_t k = 6; k < code.size(); k += 2) calls = calls && kick[at + k] == 0x4E && kick[at + k + 1] == 0x71;
+    std::copy(code.begin(), code.end(), unpatched.begin() + static_cast<std::ptrdiff_t>(at));
+  }
+  rest = std::equal(unpatched.begin(), unpatched.begin() + 0x7E000, before.begin());
+  expect(calls, "each step of the filesystem calls its routine in the module");
+  expect(rest, "nothing else in the filesystem changes");
+
+  auto other = before;
+  other[0x10280] ^= 1;  // a filesystem that is not the expected one
+  const auto copy = other;
+  const auto o = a500::patch_kickstart_for_aaa(other);
+  expect(o.applied && !o.large_disks && std::equal(other.begin(), other.begin() + 0x7E000, copy.begin()),
+         "an unknown filesystem is left alone");
+}
+
+// A disk with two partitions: 2 GB, and the rest up to 100 GB marked "do not mount".
+static std::vector<uint8_t> large_disk() {
+  std::vector<uint8_t> d(3 * 512);
+  const auto sum = [&](size_t at) {
+    uint32_t v = 0;
+    for (size_t i = 0; i < 64; ++i) v += be32(d, at + i * 4);
+    put32(d, at + 8, 0u - v);
+  };
+  const auto set = [&](size_t at, std::initializer_list<uint32_t> w) {
+    for (const uint32_t v : w) put32(d, at, v), at += 4;
+  };
+  const uint32_t none = 0xFFFFFFFFu;
+  set(0, {0x5244534Bu, 64, 0, 7, 512, 0x17, none, 1, none, none});
+  set(64, {51200, 256, 16});
+  set(128, {0, 4095, 1, 51199, 4096});
+  sum(0);
+  const auto partition = [&](size_t at, uint32_t next, uint32_t flags, const char* name, uint32_t low, uint32_t high, uint32_t sectors) {
+    set(at, {0x50415254u, 64, 0, 7, next, flags});
+    d[at + 36] = static_cast<uint8_t>(std::strlen(name));
+    std::memcpy(d.data() + at + 37, name, std::strlen(name));
+    set(at + 128, {19, 128, 0, 16, sectors, 256, 2, 0, 0, low, high, 30, 0, 0x7FFFFFFFu, 0x7FFFFFFEu, 0, 0x444F5303u});
+    sum(at);
+  };
+  partition(512, 2, 1, "DH0", 1, 1024, 1);
+  partition(1024, none, 2, "Data", 1025, 51199, 8);
+  return d;
+}
+
+static void test_large_disk() {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "groktoys_large_disk_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const std::string hdf = (dir / "disk.hdf").string(), rom = (dir / "kick.rom").string();
+  constexpr uint64_t kSize = 51200ull * 4096 * 512;
+  const auto save = [](const std::string& path, const std::vector<uint8_t>& d) {
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+  };
+  save(hdf, large_disk());
+  a500::allow_holes(hdf);
+  {
+    std::ifstream f(hdf, std::ios::binary);
+    expect(a500::rdb_disk_bytes(f) == kSize, "the partition table says how large the disk is");
+  }
+  auto kick = fake_kickstart();
+  add_filesystem(kick);
+  save(rom, kick);
+
+  expect(a500::format_blank_partitions(hdf, {1, 2, 3}) == std::vector<std::string>{"Data"}, "a new partition is formatted");
+  expect(a500::format_blank_partitions(hdf, {1, 2, 3}).empty(), "a formatted partition is left alone");
+  {
+    std::ifstream f(hdf, std::ios::binary);
+    std::vector<uint8_t> first(1536), root(4096);
+    f.read(reinterpret_cast<char*>(first.data()), 1536);
+    expect(first == large_disk(), "formatting does not touch the start of the disk");
+    const uint64_t blocks = (51199ull - 1025 + 1) * 4096 / 8;
+    f.seekg(static_cast<std::streamoff>(1025ull * 4096 * 512 + (blocks - 1 + 2) / 2 * 4096));
+    f.read(reinterpret_cast<char*>(root.data()), 4096);
+    uint32_t sum = 0;
+    for (size_t i = 0; i < root.size(); i += 4) sum += be32(root, i);
+    expect(be32(root, 0) == 2 && be32(root, 4092) == 1 && sum == 0 && root[4096 - 80] == 4 && std::memcmp(&root[4096 - 79], "Data", 4) == 0,
+           "its root block is in the middle, beyond 50 GB");
+  }
+
+  a500::Config cfg;
+  cfg.a4000 = 2;
+  cfg.aaa = true;
+  cfg.cpu64 = true;
+  cfg.cpu_override = 13;
+  cfg.aaa_chip_mb = 16;
+  cfg.aaa_fast_mb = 64;
+  cfg.a2090 = true;
+  cfg.commodore_scsi_ctrl = 5;
+  cfg.kickstart = rom;
+  cfg.scsi_hd0 = hdf;
+  a500::Machine mac(cfg);
+  auto& scsi = mac.gvp();
+  expect(mac.aaa_patch_report().large_disks && scsi.target_size64(0) == kSize, "a disk whose file is shorter has its full size");
+
+  std::vector<uint8_t> out(1024), in(1024);
+  for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<uint8_t>(i * 3 + 1);
+  bool all = true;
+  for (const uint64_t at : {uint64_t{(4ull << 30) - 512}, uint64_t{50ull << 30}, uint64_t{kSize - 1024}}) {
+    all = all && scsi.transfer_target(0, at, out.data(), 1024, true) == 0;
+    std::fill(in.begin(), in.end(), uint8_t{0});
+    all = all && scsi.transfer_target(0, at, in.data(), 1024, false) == 0 && in == out;
+  }
+  expect(all, "blocks across 4 GB, at 50 GB and at the very end are written and read back");
+  expect(scsi.transfer_target(0, kSize - 512, out.data(), 1024, true) == -5 && scsi.transfer_target(0, 1, out.data(), 512, true) == -5 &&
+             scsi.transfer_target(0, 0, out.data(), 100, true) == -4,
+         "transfers outside the disk or of parts of sectors are refused");
+
+  std::vector<uint8_t> table(1536);
+  const auto valid = [&](size_t at) {
+    uint32_t v = 0;
+    for (size_t i = 0; i < 64; ++i) v += be32(table, at + i * 4);
+    return v == 0;
+  };
+  scsi.transfer_target(0, 0, table.data(), 1536, false);
+  expect(be32(table, 1024 + 20) == 0 && valid(1024), "the large partition is mounted");
+  expect(be32(table, 20) == 0x17 && be32(table, 512 + 20) == 1, "other flags stay");
+  scsi.attach_target(1, std::vector<uint8_t>(1 << 20), false);
+  scsi.transfer_target(0, 0, table.data(), 1536, false);
+  expect(be32(table, 20) == 0x12 && valid(0), "a second disk is found behind one that says it is the last");
+  scsi.set_large_disks(false);
+  scsi.transfer_target(0, 0, table.data(), 1536, false);
+  expect(table == large_disk(), "without the large disk patch the partition table is as it is in the file");
+  scsi.set_large_disks(true);
+
+  // The disk port of the A4091, as guest/aaamodes/scsi64.c uses it
+  auto& board = mac.a2090();
+  uint8_t high = 0, low = 0;
+  board.autoconfig_read(0xFF000004u, high);
+  board.autoconfig_read(0xFF000104u, low);
+  expect(((high ^ 0xF0) | ((low ^ 0xF0) >> 4)) == 0x54, "the board's product number reads in the Zorro III way");
+  board.autoconfig_write(0xFF000044u, 0x40);
+  const uint32_t port = board.base_addr() + 0x00A00000u, io = 0x20000u, data = 0x30000u;
+  const auto long_at = [&](uint32_t a) { return (static_cast<uint32_t>(mac.read16(a)) << 16) | mac.read16(a + 2); };
+  mac.write8(0xBFE201, 0x03);
+  mac.write8(0xBFE001, 0x00);
+  const auto request = [&](uint16_t command, uint64_t offset, uint32_t length) {
+    mac.write16(io + 28, command);
+    write32(mac, io + 32, static_cast<uint32_t>(offset >> 32));
+    write32(mac, io + 36, length);
+    write32(mac, io + 40, data);
+    write32(mac, io + 44, static_cast<uint32_t>(offset));
+    for (uint32_t i = 0; i < 4; ++i) board.mem_write8(port + 0x10 + i, static_cast<uint8_t>(io >> (24 - 8 * i)));
+    return static_cast<int8_t>(mac.read8(io + 31));
+  };
+  uint8_t id[4] = {}, unit[3] = {};
+  for (uint32_t i = 0; i < 4; ++i) board.mem_read8(port + i, id[i]);
+  for (uint32_t i = 0; i < 3; ++i) board.mem_read8(port + 0x13 + 4 * i, unit[i]);
+  expect(std::memcmp(id, "GT64", 4) == 0 && unit[0] == 1 && unit[1] == 1 && unit[2] == 0, "the disk port shows the disks");
+  write32(mac, data, 0x12345678u);
+  expect(request(25, 60ull << 30, 512) == 0 && long_at(io + 32) == 512, "TD_WRITE64 writes at 60 GB");
+  write32(mac, data, 0);
+  expect(request(0xC000, 60ull << 30, 512) == 0 && long_at(data) == 0x12345678u, "NSCMD_TD_READ64 reads it back");
+  expect(request(2, 60ull << 30, 512) == 0 && long_at(data) == 0x5244534Bu, "the old CMD_READ ignores the upper half");
+  expect(request(25, kSize, 512) == -5 && long_at(io + 32) == 0, "an address beyond the disk gives an error");
+
+  // The RAM that the patched Kickstart adds: register $DFF498
+  expect(long_at(0xDFF498) == ((14u << 16) | 4u), "the memory register shows 14 MB of Chip RAM and 64 MB of Fast RAM");
+  write32(mac, 0xDFF498, 0x10000003u);
+  write32(mac, 0x10000000u, 0xA1A1A1A1u);
+  write32(mac, 0x12FFFFFCu, 0xB2B2B2B2u);
+  expect(long_at(0x10000000u) == 0xA1A1A1A1u && long_at(0x12FFFFFCu) == 0xB2B2B2B2u && (long_at(0xDFF498) & 0xFFFF) == 1,
+         "Fast RAM appears where the system wants it");
+  write32(mac, 0xDFF498, 0x12000001u);
+  write32(mac, 0xDFF498, 0x80000001u);
+  expect((long_at(0xDFF498) & 0xFFFF) == 1, "a used place or one that is not for RAM is refused");
+  write32(mac, 0xDFF498, 0x02000000u);
+  write32(mac, 0x02200000u, 0xC3C3C3C3u);
+  expect(long_at(0x02200000u) == 0xC3C3C3C3u && long_at(0x80000000u) != 0xC3C3C3C3u, "AAA Chip RAM above 2 MB moves to $02200000");
+  write32(mac, 0xDFF498, 0);
+  expect(long_at(0x80000000u) == 0xC3C3C3C3u, "and back to $80000000");
+  expect((long_at(0xDFF498) & 0xFFFF) == 4 && long_at(0x10000000u) != 0xA1A1A1A1u, "a new start gives all of it back");
+
+  // Routines of the module that count blocks, on the emulated processor
+  const uint32_t vectors = 0x00F80000u + static_cast<uint32_t>(mac.aaa_patch_report().module_offset) + 84;
+  auto& cpu = mac.cpu();
+  const auto call = [&](uint32_t vector) {
+    const uint32_t to = vectors + 4 * vector;
+    const uint16_t code[] = {0x4EB9, static_cast<uint16_t>(to >> 16), static_cast<uint16_t>(to), 0x4E72, 0x2700};
+    for (uint32_t i = 0; i < 5; ++i) mac.write16(0x21000u + 2 * i, code[i]);
+    cpu.sr = 0x2700;
+    cpu.a[7] = 0x28000u;
+    cpu.pc = 0x21000u;
+    cpu.stopped = false;
+    for (int i = 0; i < 300 && !cpu.stopped; ++i) cpu.step();
+    return cpu.stopped && cpu.a[7] == 0x28000u;
+  };
+  const uint32_t vars = 0x22000u;
+  bool right = true;
+  for (const uint32_t block : {0u, 4063u, 4064u, 8191u * 4064, 8192u * 4064 + 5, 40000u * 4064 + 4063, 70000u * 4064 + 33}) {
+    write32(mac, vars + 172, 0x00100000u);
+    mac.write16(vars + 184, 4064);
+    cpu.a[5] = vars;
+    cpu.d[0] = block;
+    right = right && call(3) && cpu.a[2] == 0x00100000u + block / 4064 * 4 && cpu.d[0] >> 16 == block % 4064;
+  }
+  expect(right, "the filesystem finds the bitmap block of every block, also beyond 17 GB");
+  cpu.d[0] = 50597;
+  cpu.a[5] = vars;
+  right = call(5) && mac.read16(vars + 186) == 50597 && cpu.d[0] == 50597 * 4;
+  cpu.d[0] = 0;
+  right = right && call(4) && cpu.d[0] == 50597 * 4;
+  mac.write16(vars + 184, 65504);
+  expect(right && call(6) && cpu.d[0] == 65504, "large numbers of bitmap blocks are not taken for negative ones");
+  const auto title = [&](uint32_t blocks, uint32_t used, uint32_t size, uint32_t percent, uint32_t free, char free_unit, uint32_t in_use, char use_unit) {
+    write32(mac, vars + 12, blocks);
+    write32(mac, vars + 16, used);
+    write32(mac, vars + 20, size);
+    cpu.a[3] = vars;
+    return call(7) && cpu.d[0] == percent && cpu.d[6] == free && cpu.d[5] == static_cast<uint32_t>(free_unit) && cpu.d[7] == in_use &&
+           cpu.d[4] == static_cast<uint32_t>(use_unit);
+  };
+  expect(title(1758, 879, 512, 50, 439, 'K', 439, 'K') && title(1758, 1758, 488, 100, 0, 'K', 837, 'K') &&
+             title(25689594, 786, 4096, 0, 100346, 'M', 3144, 'K') && title(205619200, 154214400, 512, 75, 25100, 'M', 75300, 'M') &&
+             title(0, 0, 512, 0, 0, 'K', 0, 'K'),
+         "the title of a disk window is right for small and large disks");
+
+  expect(a500::patch_disk_tool(std::vector<uint8_t>(30000, 0x4E)).empty() && a500::patch_disk_tool({}).empty(),
+         "only the known disk programs are patched");
+  fs::remove_all(dir);
+}
+
 static void test_planar_mode(a500::Machine& mac) {
   const uint32_t C = 0x00DFF000u;
   const uint32_t plane = 0x00040000u, stride = 104;  // 832 pixels wide, 800 shown
@@ -655,6 +907,8 @@ int main() {
 
   // 6. Verify Kickstart AAA patch & real AmigaOS hunk patch binaries
   test_kickstart_patch();
+  test_filesystem_patch();
+  test_large_disk();
   test_disk_patch();
   test_planar_mode(mac);
   test_scroll_and_sprites(mac);

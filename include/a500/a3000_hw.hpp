@@ -158,6 +158,12 @@ class A2090Scsi {
   const char* dbg_diag_log() const { return dbg_diag_log_; }
 
   void set_target_handler(TargetHandler fn) { target_fn_ = std::move(fn); }
+  // The disk port of the A4091, for the driver patch in guest/aaamodes/scsi64.c: whether a
+  // unit is a disk, and the transfer that an IOStdReq at this address asks for.
+  void set_disk_port(std::function<bool(int unit)> present, std::function<void(int unit, uint32_t io)> transfer) {
+    port_present_ = std::move(present);
+    port_transfer_ = std::move(transfer);
+  }
   void set_dma_callbacks(DmaReadFn rd, DmaWriteFn wr) {
     dma_read_ = std::move(rd);
     dma_write_ = std::move(wr);
@@ -235,6 +241,9 @@ class A2090Scsi {
   void ncr_reg_write(uint8_t reg, uint8_t val);
   std::vector<uint8_t> rom_;
   TargetHandler target_fn_;
+  std::function<bool(int)> port_present_;
+  std::function<void(int, uint32_t)> port_transfer_;
+  uint32_t port_arg_ = 0;
   DmaReadFn dma_read_;
   DmaWriteFn dma_write_;
 };

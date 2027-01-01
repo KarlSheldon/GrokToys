@@ -80,6 +80,7 @@ void M68k::reset() {
   }
   mmu_flush_atc();
   handling_fault_ = false;
+  reset_ext64();
   stopped = false;
   halted = false;
   last_ipl_ = 0;
@@ -308,6 +309,7 @@ void M68k::group2(int vector, uint32_t stacked_pc, int format, uint32_t fault_ad
   }
   handling_fault_ = true;
   uint16_t old = sr;
+  save_ext64(a[7]);
   set_supervisor(true);
   sr &= ~(SR_T | SR_T0);
   bool is_irq = (vector >= 24 && vector <= 31);
@@ -359,6 +361,7 @@ void M68k::bus_error(uint32_t addr, bool write, bool instr) {
   int fc_ovr = mmu_fc_override_;
   mmu_fc_override_ = -1;
   uint16_t old = sr;
+  save_ext64(cached_mmu_active_ ? step_a7_ : a[7]);  // step() puts A7 back after an MMU fault
   set_supervisor(true);
   sr &= ~(SR_T | SR_T0);
   if (bus_.cpu_030()) {
@@ -408,6 +411,7 @@ void M68k::address_error(uint32_t addr, bool is_read) {
   }
   handling_fault_ = true;
   uint16_t old = sr;
+  save_ext64(a[7]);
   set_supervisor(true);
   sr &= ~(SR_T | SR_T0);
   if (bus_.cpu_030()) {
@@ -2487,6 +2491,7 @@ void M68k::step() {
   }
   op_pc_ = pc;
   last_pc = pc;
+  step_a7_ = a[7];
   bool tracing = (sr & SR_T) != 0;
   trace_ring[trace_pos++ & 63] = pc;
   uint32_t saved_a[8]{};
@@ -2505,8 +2510,8 @@ void M68k::step() {
     }
     ir_ = op;
     last_op = op;
-    if (bus_.cpu_64bit() && (op == 0x4E7C || op == 0x4E7D)) {
-      exec_64(op);
+    if ((op & 0xFFFEu) == 0x4E7Cu && ext64_present()) {
+      exec_64();
     } else {
       exec(op);
     }
@@ -2531,96 +2536,6 @@ void M68k::step() {
 
 static inline int size_from_opmode(int opmode_low2) {
   return opmode_low2 == 0 ? 1 : (opmode_low2 == 1 ? 2 : 4);
-}
-
-void M68k::exec_64(uint16_t op) {
-  const uint16_t ext = fetch();
-  const int fn = (ext >> 12) & 0xF;
-  const int dn = (ext >> 9) & 7;
-  const int sm = (ext >> 3) & 7;
-  const int srcreg = ext & 7;
-  uint64_t dst = d64(dn);
-
-  // Extended 64-bit address/data-path operations (accessing 4 GB+ Fast RAM above 32-bit space)
-  if (fn >= 0x8) {
-    switch (fn) {
-      case 0x8:  // LD64.Q (D[srcreg].Q), Dn.Q
-        dst = bus_.read64_ext(d64(srcreg));
-        set_d64(dn, dst);
-        break;
-      case 0x9:  // ST64.Q Dn.Q, (D[srcreg].Q)
-        bus_.write64_ext(d64(srcreg), dst);
-        cycles += 4;
-        return;
-      case 0xA:  // GETMEM64 Dn.Q (sm==0: base, sm==1: size)
-        dst = (sm == 0) ? bus_.fast64_base() : bus_.fast64_size();
-        set_d64(dn, dst);
-        break;
-      case 0xB: {  // COPY64 (D[srcreg].Q)->(D[(srcreg+1)&7].Q), count=Dn.L quadwords
-        uint64_t src_a = d64(srcreg);
-        uint64_t dst_a = d64((srcreg + 1) & 7);
-        const uint32_t qwords = d[dn];
-        for (uint32_t i = 0; i < qwords; ++i) {
-          bus_.write64_ext(dst_a, bus_.read64_ext(src_a));
-          src_a += 8;
-          dst_a += 8;
-        }
-        set_d64(srcreg, src_a);
-        set_d64((srcreg + 1) & 7, dst_a);
-        cycles += 4 + static_cast<int>(qwords) * 2;
-        return;
-      }
-      case 0xC:  // PACK64 D[srcreg].L -> Dn.H (compose 64-bit register from two 32-bit regs)
-        d_hi[dn] = d[srcreg];
-        dst = d64(dn);
-        break;
-      case 0xD:  // UNPACK64 Dn.H -> D[srcreg].L (extract upper 32 bits into classic Dn)
-        d[srcreg] = d_hi[dn];
-        dst = d[srcreg];
-        break;
-      default:
-        illegal(op_pc_ + 2);
-        return;
-    }
-    sr &= ~(SR_N | SR_Z | SR_V | SR_C);
-    if (dst == 0) sr |= SR_Z;
-    if (dst & 0x8000000000000000ull) sr |= SR_N;
-    cycles += 2;
-    (void)op;
-    return;
-  }
-
-  uint64_t src = 0;
-  if (sm == 0) src = d64(srcreg);
-  else if (fn != 0x6) {
-    const uint32_t addr = ea_compute(sm, srcreg, 4, false);
-    src = (static_cast<uint64_t>(read32(addr)) << 32) | read32(addr + 4);
-  }
-  switch (fn) {
-    case 0x0: dst = src; break;                          // MOVE.Q
-    case 0x1: dst = dst + src; break;                    // ADD.Q
-    case 0x2: dst = dst - src; break;                    // SUB.Q
-    case 0x3: dst = dst & src; break;                    // AND.Q
-    case 0x4: dst = dst | src; break;                    // OR.Q
-    case 0x5: dst = dst ^ src; break;                    // EOR.Q
-    case 0x6:                                            // MOVE.Q Dn,<ea>
-      if (sm == 0) illegal(op_pc_ + 2);
-      else {
-        const uint32_t addr = ea_compute(sm, srcreg, 4, true);
-        write32(addr, static_cast<uint32_t>(dst >> 32));
-        write32(addr + 4, static_cast<uint32_t>(dst));
-      }
-      cycles += 4;
-      return;
-    case 0x7: dst = dst * src; break;                    // MULU.Q
-    default: illegal(op_pc_ + 2); return;
-  }
-  set_d64(dn, dst);
-  sr &= ~(SR_N | SR_Z | SR_V | SR_C);
-  if (dst == 0) sr |= SR_Z;
-  if (dst & 0x8000000000000000ull) sr |= SR_N;
-  cycles += 2;
-  (void)op;
 }
 
 void M68k::exec(uint16_t op) {
@@ -3003,6 +2918,7 @@ void M68k::exec(uint16_t op) {
             break;
           }
         }
+        restore_ext64();
         return;
       }
       if (op == 0x4E74 && bus_.cpu_010_plus()) {  // RTD #<d16> (68010/020/030/040/060)

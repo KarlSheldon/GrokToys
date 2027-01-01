@@ -19,6 +19,13 @@ struct FfsError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+// Quick-format the FFS partitions after the first one that have never been used: their boot
+// block and root block are zeros. A compressed disk can then leave out everything after its
+// first partition. Any block size up to 32 KB. The volume gets the partition's name.
+// Returns the names of what was formatted. Another first partition is for making new disks.
+std::vector<std::string> format_blank_partitions(const std::string& path, std::array<uint32_t, 3> date,
+                                                 size_t first = 1);
+
 class FfsVolume {
  public:
   struct Entry {

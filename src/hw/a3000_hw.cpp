@@ -524,8 +524,9 @@ void A2410Tiga::render_argb(std::vector<uint32_t>& out) const {
 
 namespace {
 
+// The lower half of each byte is at +2, and for the Zorro III configuration space at +$100.
 inline uint8_t ac_nib(uint32_t addr, uint8_t byte_val) {
-  uint8_t nib = (addr & 2u) ? (byte_val & 0x0Fu) : ((byte_val >> 4) & 0x0Fu);
+  uint8_t nib = (addr & 0x102u) ? (byte_val & 0x0Fu) : ((byte_val >> 4) & 0x0Fu);
   return static_cast<uint8_t>((~nib & 0x0Fu) << 4);
 }
 
@@ -539,7 +540,7 @@ bool std_autoconfig_read(uint32_t addr, uint8_t er_type, uint8_t er_prod, uint8_
   }
   switch (off & ~3u) {
     case 0x00:
-      val = (addr & 2u) ? static_cast<uint8_t>((er_type & 0x0Fu) << 4)
+      val = (addr & 0x102u) ? static_cast<uint8_t>((er_type & 0x0Fu) << 4)
                         : static_cast<uint8_t>(er_type & 0xF0u);
       return true;
     case 0x04: val = ac_nib(addr, er_prod); return true;
@@ -1089,9 +1090,12 @@ void A2090Scsi::exec_ncr_script() {
             present = target_fn_(static_cast<uint8_t>(id), inq, 6, nullptr, 0, din) != 0xFF;
           }
           if (!present) {
+            // Nothing answers: the chip stops with a selection timeout. The alternate address
+            // is only for being reselected, and going there left the driver waiting for ever.
             ncr_connected_ = false;
-            ncr_dsp_ = io_alt(w1);
-            continue;
+            ncr_sstat0_ |= 0x20u;  // STO
+            ncr_istat_ |= 0x02u;   // SIP
+            return;
           }
           ncr_target_ = static_cast<uint8_t>(id);
           ncr_sdid_ = static_cast<uint8_t>(1u << ncr_target_);
@@ -1259,6 +1263,8 @@ void A2090Scsi::exec_wd_cmd(uint8_t cmd) {
   istat_ |= 0xD0u;
 }
 
+static constexpr uint32_t kDiskPort = 0x00A00000u;  // free space on a real A4091
+
 bool A2090Scsi::mem_read8(uint32_t addr, uint8_t& val) {
   if (!enabled_ || !configured_ || base_addr_ == 0) return false;
   uint32_t span = (mode_ == 5) ? 0x01000000u : 0x10000u;
@@ -1286,6 +1292,14 @@ bool A2090Scsi::mem_read8(uint32_t addr, uint8_t& val) {
         }
         ++dbg_diag_reads_;
       }
+      return true;
+    }
+    if (port_transfer_ && off >= kDiskPort && off < kDiskPort + 0x30u) {
+      const uint32_t r = off - kDiskPort;
+      uint32_t v = 0;
+      if (r < 4u) v = 0x47543634u;  // 'GT64'
+      if (r >= 0x10u) v = port_present_(static_cast<int>((r - 0x10u) >> 2)) ? 1u : 0u;
+      val = static_cast<uint8_t>(v >> (24u - 8u * (r & 3u)));
       return true;
     }
     if (off == 0x008C0003u) {
@@ -1380,6 +1394,12 @@ bool A2090Scsi::mem_read8(uint32_t addr, uint8_t& val) {
 }
 
 bool A2090Scsi::mem_write8(uint32_t addr, uint8_t val) {
+  if (enabled_ && configured_ && mode_ == 5 && base_addr_ != 0 && port_transfer_ &&
+      addr - base_addr_ >= kDiskPort + 0x10u && addr - base_addr_ < kDiskPort + 0x30u) {
+    port_arg_ = (port_arg_ << 8) | val;
+    if ((addr & 3u) == 3u) port_transfer_(static_cast<int>((addr - base_addr_ - kDiskPort - 0x10u) >> 2), port_arg_);
+    return true;
+  }
   if (!enabled_ || !configured_ || base_addr_ == 0) return false;
   uint32_t span = (mode_ == 5) ? 0x01000000u : 0x10000u;
   if (addr < base_addr_ || addr >= base_addr_ + span) return false;
@@ -9413,7 +9433,7 @@ bool RamCard::autoconfig_read(uint32_t addr, uint8_t& val) const {
   // 0=16MB, 1=32MB, 2=64MB, 3=128MB, 4=256MB, 5=512MB, 6=1GB
   // With subsize in er_Flags (bits 3..0): 6=1MB, 7=2MB, 8=4MB, 10=8MB
   uint8_t er_type = 0xA0u;
-  uint8_t er_flags = 0x80u;  // ERFF_ZORRO_III | ERFF_NOSHUTUP
+  uint8_t er_flags = 0x90u;  // ERFF_MEMSPACE | ERFF_ZORRO_III
   if (mb <= 8) {
     uint8_t sub = (mb == 1) ? 0x06u : (mb == 2 ? 0x07u : (mb == 4 ? 0x08u : 0x0Au));
     er_flags |= sub;

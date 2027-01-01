@@ -47,17 +47,6 @@ std::string read_line(const std::string& path) {
   return line;
 }
 
-// Hard disks are mostly empty: leave holes for the zeros, where the file system can have them.
-void allow_holes([[maybe_unused]] const std::string& path) {
-#ifdef _WIN32
-  const HANDLE h = CreateFileW(fs::path(path).c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-  if (h == INVALID_HANDLE_VALUE) return;
-  DWORD n = 0;
-  DeviceIoControl(h, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &n, nullptr);
-  CloseHandle(h);
-#endif
-}
-
 std::string unpack(const std::string& from, const std::string& to) {  // empty, or what went wrong
   std::ifstream in(from, std::ios::binary);
   std::ofstream(to, std::ios::binary | std::ios::trunc).close();
@@ -137,6 +126,42 @@ HdImage open_hd_image(const std::string& path) {
   remember();
   image.path = work;
   return image;
+}
+
+bool allow_holes([[maybe_unused]] const std::string& path) {
+#ifdef _WIN32
+  const HANDLE h = CreateFileW(fs::path(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                               OPEN_EXISTING, 0, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  DWORD n = 0;
+  const bool ok = DeviceIoControl(h, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &n, nullptr) != 0;
+  CloseHandle(h);
+  return ok;
+#else
+  return true;
+#endif
+}
+
+uint64_t rdb_disk_bytes(std::istream& in) {
+  for (int lba = 0; lba < 16; ++lba) {
+    uint8_t b[256];
+    in.clear();
+    in.seekg(lba * 512);
+    if (!in.read(reinterpret_cast<char*>(b), sizeof b)) break;
+    const auto word = [&](int i) {
+      return (uint32_t{b[i * 4]} << 24) | (uint32_t{b[i * 4 + 1]} << 16) | (uint32_t{b[i * 4 + 2]} << 8) | b[i * 4 + 3];
+    };
+    if (word(0) != 0x5244534Bu || word(1) != 64) continue;  // RDSK, and its length in longs
+    uint32_t sum = 0;
+    for (int i = 0; i < 64; ++i) sum += word(i);
+    if (sum != 0 || word(4) != 512) continue;
+    const uint64_t cylinders = word(16), sectors = word(17), heads = word(18);
+    if (sectors == 0 || heads == 0 || sectors > 65535 || heads > 65535) continue;
+    constexpr uint64_t kMaxSectors = uint64_t{1} << 32;  // what the SCSI commands can reach: 2 TB
+    return std::min(cylinders, kMaxSectors / (sectors * heads)) * sectors * heads * 512;
+  }
+  in.clear();
+  return 0;
 }
 
 }  // namespace a500

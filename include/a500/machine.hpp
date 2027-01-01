@@ -351,9 +351,15 @@ class Machine : public Bus {
   bool cpu_64bit() const override { return cfg_.cpu64; }
   uint64_t fast64_base() const override;
   uint64_t fast64_size() const override;
-  uint64_t read64_ext(uint64_t addr) override;
-  void write64_ext(uint64_t addr, uint64_t value) override;
-  size_t z3_32_size() const;
+  uint8_t* fast64_ptr(uint64_t addr, uint64_t bytes) override;
+  uint64_t fast64_private_base() const override;
+  size_t z3_32_size() const;  // how much of it the 32-bit bus sees
+  uint8_t* z3_ptr(uint32_t addr, size_t bytes);
+  uint8_t* high_chip_ptr(uint32_t addr, size_t bytes);
+  void unmap_large_ram();
+  uint8_t z3_piece_[128]{};  // by 16 MB area: number of the piece of z3_ram_ there, from 1
+  uint32_t z3_pieces_ = 0;
+  bool high_chip_managed_ = false;
   CpuModel cpu_model() const override {
     switch (cfg_.cpu_override) {
       case 1:  return CpuModel::M68000;
@@ -1043,9 +1049,14 @@ class Machine : public Bus {
     int exec_priority = 0;
   };
   uint32_t agnus_dma_mask() const;
+  uint32_t large_ram_info() const;  // AAA register $DFF498
+  void map_large_ram(uint32_t request);
   bool is_chip_dma_accessible(uint32_t addr) const;
   bool is_zorro2_dma_accessible(uint32_t addr) const;
-  bool is_dma32_accessible(uint32_t addr) const;
+  bool is_dma32_accessible(uint32_t addr);
+  // Host memory behind n bytes of plain RAM, or null when they are not all in one RAM area.
+  uint8_t* ram_span(uint32_t addr, size_t n);
+  void scsi_disk_transfer(int unit, uint32_t io);
   MemoryRegionProps memory_region_props(uint32_t addr) const;
   std::vector<MemoryRegionProps> active_memory_regions() const;
   std::string memory_architecture_summary() const;

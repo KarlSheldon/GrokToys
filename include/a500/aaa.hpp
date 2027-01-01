@@ -58,6 +58,7 @@ class AaaChipset {
   int mary_div_ = 0;
   std::vector<int> mary_pcm_;  // left/right pairs of this frame
   bool mary_audio_ = true;
+  uint16_t ram_request_ = 0;  // upper half of a write to $DFF498
   bool screenmodes_registered_ = false;
   bool display_active_ = false;
   // 0=compat bitplanes, 1=HAM10, 2=half-chunky, 3=chunky16, 4=hybrid24, 5=packlut, 6=packhy,

@@ -64,6 +64,14 @@ uint16_t AaaChipset::read16(uint32_t off12) {
 
 void AaaChipset::write16(uint32_t off12, uint16_t value) {
   off12 &= 0xFFEu;
+  if (off12 == 0x498u) {
+    ram_request_ = value;
+    return;
+  }
+  if (off12 == 0x49Au) {
+    m_.map_large_ram((static_cast<uint32_t>(ram_request_) << 16) | value);
+    return;
+  }
   uint32_t cur = read32(off12 & ~3u);
   if (off12 & 2u) cur = (cur & 0xFFFF0000u) | value;
   else cur = (cur & 0x0000FFFFu) | (static_cast<uint32_t>(value) << 16);
@@ -81,6 +89,7 @@ uint32_t AaaChipset::read32(uint32_t off12) {
   if (off12 == 0x400u) return 0x00000011u;  // RAM bank attributes: VRAM present
   if (off12 == 0x484u) return 0x00000007u;  // AAAFEATURES: 1 = line scroll and sprites, 2 = Mary sample DMA, 4 = 8 voices, CLUT planar
   if (off12 == 0x488u) return 0x00000AAAu;  // MONITORID: AAA
+  if (off12 == 0x498u) return m_.large_ram_info();
   if (off12 >= 0x200u && off12 < 0x800u) {
     return lreg_[(off12 - 0x200u) >> 2];
   }
