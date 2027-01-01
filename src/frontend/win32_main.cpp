@@ -5502,7 +5502,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         check_ram_menu();
         InvalidateRect(hwnd, nullptr, FALSE);
       } else if (id == kIdCdInsert) {
-        std::string p = open_file(hwnd, L"CD-ROM image (*.iso;*.cue;*.bin;*.img)\0*.iso;*.cue;*.bin;*.img\0All files\0*.*\0");
+        std::string p = open_file(hwnd, L"CD-ROM image (*.iso;*.cue;*.bin;*.img)\0*.iso;*.cue;*.bin;*.img\0All files\0*.*\0", (exe_dir() / "media").wstring());
         if (!p.empty()) do_insert_cdrom_path(hwnd, p);
       } else if (id == kIdCdEject) {
         g_cfg.cdrom.clear();
