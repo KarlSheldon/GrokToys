@@ -42,6 +42,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1210,6 +1211,20 @@ std::string resolve_asset(const char* primary, const char* fallback = nullptr) {
   if (!found.empty()) return found;
   fs::path p(widen(primary));
   return narrow((p.is_absolute() ? p : (base / p)).wstring());
+}
+
+// The first of these files that exists; empty when there is none.
+std::string first_asset(std::initializer_list<const char*> names) {
+  for (const char* name : names) {
+    std::string found = resolve_asset(name);
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(widen(found), ec)) return found;
+  }
+  return "";
+}
+
+std::string find_workbench_disk() {
+  return first_asset({"media/aaa_wb31_100gb.hdz", "aaa_wb31_100gb.hdz", "media/aaa_wb31_100gb.hdf", "aaa_wb31_100gb.hdf"});
 }
 
 std::string resolve_if_relative(const std::string& p) {
@@ -9359,17 +9374,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   g_cfg.commodore_scsi_ctrl = 5;
   g_cfg.a2090 = true;
   g_cfg.hd_floppy = true;
-  g_cfg.kickstart = resolve_asset("media/kick31_a4000_beta.rom", "roms/kick31_a4000.rom");
-  if (g_cfg.kickstart.empty()) {
-    g_cfg.kickstart = resolve_asset("kick31_a4000.rom", "roms/kick.rom");
-  }
+  g_cfg.kickstart = first_asset({"media/kick31_a4000_beta.rom", "roms/kick31_a4000.rom", "kick31_a4000.rom", "roms/kick.rom"});
+  if (g_cfg.kickstart.empty()) g_cfg.kickstart = resolve_asset("media/kick31_a4000_beta.rom");
   g_cfg.ext_rom.clear();
   g_cfg.boot_rom = resolve_asset("roms/guru/gururomgvp.bin");
   g_cfg.a530_rom = resolve_asset("roms/guru/gururomgvp.bin");
-  g_cfg.scsi_hd0 = resolve_asset("media/aaa_wb31_100gb.hdf", "aaa_wb31_100gb.hdf");
-  if (g_cfg.scsi_hd0.empty()) {
-    g_cfg.scsi_hd0 = resolve_asset("media/aaa_wb31_100gb.hdz", "aaa_wb31_100gb.hdz");
-  }
+  g_cfg.scsi_hd0 = find_workbench_disk();
   g_cfg.df0 = g_cfg.scsi_hd0.empty() ? resolve_asset("media/wb31_install.adf") : std::string();
   g_cfg.df0_enabled = true;
   g_cfg.df1.clear();
@@ -9382,7 +9392,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   if (!has_snap_on_boot) {
     g_cfg.ntsc = false;  // Default to PAL for all models on startup unless snapshot saved
   }
+  const auto is_file = [](const std::string& path) {
+    std::error_code ec;
+    return !path.empty() && std::filesystem::is_regular_file(widen(path), ec);
+  };
+  // Saved settings can name a Workbench disk that is not there, such as the .hdf of an .hdz.
+  if (g_cfg.aaa && g_cfg.a4000 != 0 && g_cfg.hdf.empty() && !is_file(g_cfg.scsi_hd0)) {
+    if (const std::string disk = find_workbench_disk(); !disk.empty()) g_cfg.scsi_hd0 = disk;
+  }
   rebuild();
+  // With a ROM and a hard disk the Amiga boots at once; otherwise the start screen waits.
+  const bool boot_now = is_file(g_cfg.kickstart) && (is_file(g_cfg.scsi_hd0) || is_file(g_cfg.hdf)) &&
+                        g_mac->hd_image_error().empty();
   g_audio.start();
 
   HICON h_icon_big = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(101), IMAGE_ICON,
@@ -9405,7 +9426,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   if (!has_snap_on_boot) {
     g_video.bezel = true;  // Ensure Commodore 1084 monitor bezel is displayed on startup unless snapshot saved
   }
-  g_startup_screen = true;
+  g_startup_screen = !boot_now;
   g_startup_t0_ms = GetTickCount64();
   g_menu = make_menu();
   check_ram_menu();
@@ -9428,7 +9449,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   QueryPerformanceCounter(&g_qpc_last);
   SetTimer(g_hwnd, 1, 10, nullptr);
   ShowWindow(g_hwnd, show);
-  a500::splash::play_mac_startup_chime();
+  if (g_startup_screen) a500::splash::play_mac_startup_chime();
   MSG msg{};
   ULONGLONG last_paint_ms = GetTickCount64();
   for (;;) {

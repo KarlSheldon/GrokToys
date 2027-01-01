@@ -53,6 +53,7 @@ An `.hdz` is a gzipped `.hdf`. It works wherever a hard disk does: IDE and SCSI,
 - At the first start the emulator checks it and unpacks it to `<name>.hdz.unpacked.hdf` in the same folder. Empty space on the disk takes no room on most drives.
 - The Amiga's changes stay in that working disk. The `.hdz` is never written, so it is also a backup: to start again from it, delete the working disk.
 - If you put another `.hdz` in its place, the old working disk is kept as `<name>.hdz.unpacked.old-1.hdf`.
+- With a ROM and a hard disk in place, the emulator starts straight into Workbench. If `media` holds both `aaa_wb31_100gb.hdz` and `.hdf`, it takes the `.hdz`.
 
 ## AAABoing demo
 
