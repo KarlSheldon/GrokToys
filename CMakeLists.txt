@@ -26,6 +26,7 @@ add_library(a500core
   src/host/disk_image.cpp
   src/host/rom_file.cpp
   src/host/gzip.cpp
+  src/host/hdz_image.cpp
   src/host/aaa_patch.cpp
   src/host/aaa_boing_demo.cpp
   src/host/aaa_disk_patch.cpp

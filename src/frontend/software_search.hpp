@@ -689,7 +689,7 @@ inline std::vector<SearchResult> search_amigacity(const std::string& query) {
       if (text.empty()) continue;
       bool is_dl = low_href.find("download") != std::string::npos || low_href.ends_with(".adf") ||
                    low_href.ends_with(".lha") || low_href.ends_with(".zip") || low_href.ends_with(".iso") ||
-                   low_href.ends_with(".hdf");
+                   low_href.ends_with(".hdf") || low_href.ends_with(".hdz");
       if (!is_dl) continue;
       if (!matches_all_words(to_lower_ascii(text + " " + href), query)) continue;
       std::string full_url = href.starts_with("http")
@@ -1284,7 +1284,8 @@ inline std::vector<std::filesystem::path> extract_zip_to_disks(const std::filesy
       if (!entry.is_regular_file()) continue;
       std::string ext = to_lower_ascii(entry.path().extension().string());
       bool is_disk = (ext == ".adf" || ext == ".dms" || ext == ".lha" || ext == ".lzh" || ext == ".lhz" ||
-                      ext == ".iso" || ext == ".cue" || ext == ".bin" || ext == ".hdf");
+                      ext == ".iso" || ext == ".cue" || ext == ".bin" || ext == ".hdf" ||
+                      ext == ".hdz");
       bool is_doc = (ext == ".pdf" || ext == ".txt" || ext == ".doc" || ext == ".rtf" || ext == ".html" ||
                      ext == ".htm" || ext == ".guide" || ext == ".md" || ext == ".jpg" || ext == ".jpeg" ||
                      ext == ".png" || ext == ".gif" || ext == ".tiff" || ext == ".pcx");

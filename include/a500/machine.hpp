@@ -571,6 +571,8 @@ class Machine : public Bus {
   bool has_genlock() const { return sys_board_.has_laserdisc(); }
   const AaaPatchReport& aaa_patch_report() const { return aaa_patch_; }
   const AaaDiskReport& aaa_disk_report() const { return aaa_disk_; }
+  // Why a compressed hard disk image could not be opened; empty when all is well.
+  const std::string& hd_image_error() const { return hd_image_error_; }
   uint8_t chip_dma_read8(uint32_t addr) const;
   const uint8_t* chip_dma_span(uint32_t addr, size_t bytes) const;  // nullptr when it is not in one piece
   const uint32_t* framebuffer() const;
@@ -1067,6 +1069,8 @@ class Machine : public Bus {
   void install_boot_rom();
   void external_reset();
   void note(const std::string& s);
+  void open_hd_images();
+  std::string open_hd_image_noted(const std::string& path);
   uint8_t rtc_read(uint32_t addr) const;
   void rtc_write(uint32_t addr, uint8_t value);
   void attach_ide(int slot, std::vector<uint8_t> image, bool ro, const std::string& path = "");
@@ -1188,6 +1192,7 @@ class Machine : public Bus {
   AaaChipset aaa_;
   AaaPatchReport aaa_patch_;
   AaaDiskReport aaa_disk_;
+  std::string hd_image_error_;
   Cia cia_a_;
   Cia cia_b_;
   Gvp gvp_;

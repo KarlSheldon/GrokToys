@@ -46,6 +46,14 @@ Nyx screens are ordinary Workbench screens in the first 2 MB of Chip RAM: 1280x1
 
 Set `aaa_modes_patch=0` in `a500-roms.ini` (and in the default snapshot, if you saved one) to turn all of this off. Copies of the AAA tools are written to `media/patches`.
 
+## Compressed hard disks (.hdz)
+
+An `.hdz` is a gzipped `.hdf`. It works wherever a hard disk does: IDE and SCSI, the menus, drag and drop, and `media/aaa_wb31_100gb.hdz`.
+
+- At the first start the emulator checks it and unpacks it to `<name>.hdz.unpacked.hdf` in the same folder. Empty space on the disk takes no room on most drives.
+- The Amiga's changes stay in that working disk. The `.hdz` is never written, so it is also a backup: to start again from it, delete the working disk.
+- If you put another `.hdz` in its place, the old working disk is kept as `<name>.hdz.unpacked.old-1.hdf`.
+
 ## AAABoing demo
 
 `AAABoing` on the Workbench disk is the 1984 Boing ball for the AAA/Nyx chipset. Open the `WB31` disk and double-click the icon. It is added at the next start to disks that were already set up; `S/AAA-BoingDemo` records that. A disk with the first version of the demo gets this one.

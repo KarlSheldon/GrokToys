@@ -6,6 +6,7 @@
 #include "a500/disk_image.hpp"
 #include "a500/fallback_rom.hpp"
 #include "a500/gzip.hpp"
+#include "a500/hdz_image.hpp"
 #include "a500/video_out.hpp"
 
 #include <algorithm>
@@ -117,36 +118,14 @@ uint8_t rom_at(const std::vector<uint8_t>& rom, uint32_t off) {
   return rom[off];
 }
 
-std::string materialize_disk_image(const std::string& path) {
-  if (path.empty()) return path;
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return path;
-  uint8_t mag[2] = {};
-  in.read(reinterpret_cast<char*>(mag), 2);
-  const bool gz = (mag[0] == 0x1F && mag[1] == 0x8B) || path_is_gzip_image(path);
-  if (!gz) return path;
-  const std::string out = path + ".unpacked.hdf";
-  std::error_code ec;
-  if (std::filesystem::exists(out, ec) &&
-      std::filesystem::last_write_time(out, ec) >= std::filesystem::last_write_time(path, ec)) {
-    return out;
-  }
-  auto bytes = load_maybe_gzip(path);
-  if (bytes.empty()) return path;
-  std::ofstream o(out, std::ios::binary | std::ios::trunc);
-  o.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-  return out;
-}
-
 void attach_gvp_hdf(Gvp& gvp, int slot, const std::string& path, bool ro) {
   if (path.empty()) return;
-  const std::string use = materialize_disk_image(path);
   std::error_code ec;
-  auto sz = std::filesystem::file_size(use, ec);
-  if (!ec && sz > 64ull * 1024 * 1024) {
-    if (gvp.attach_target_file(slot, use, ro)) return;
+  auto sz = std::filesystem::file_size(path, ec);
+  if (!ec && (sz > 64ull * 1024 * 1024 || is_unpacked_hd_image(path))) {
+    if (gvp.attach_target_file(slot, path, ro)) return;
   }
-  gvp.attach_target(slot, Machine::load_file(use), ro);
+  gvp.attach_target(slot, Machine::load_file(path), ro);
 }
 }  // namespace
 
@@ -1085,14 +1064,15 @@ Machine::Machine(Config cfg)
       else cfg_.scsi_hd1 = shared_hdf;
     }
   }
+  open_hd_images();
   // The first launch with the AAA screen modes sets up the Workbench disk, before
   // any controller opens it.
   aaa_disk_ = {};
   if (aaa_patch_.applied) {
     if (!cfg_.scsi_hd0.empty() && !cfg_.scsi_hd0_ro) {
-      aaa_disk_ = patch_workbench_disk_for_aaa(materialize_disk_image(cfg_.scsi_hd0));
+      aaa_disk_ = patch_workbench_disk_for_aaa(cfg_.scsi_hd0);
     }
-    if (!aaa_disk_.workbench && !cfg_.hdf.empty() && !cfg_.hd0_ro && !path_is_gzip_image(cfg_.hdf)) {
+    if (!aaa_disk_.workbench && !cfg_.hdf.empty() && !cfg_.hd0_ro) {
       aaa_disk_ = patch_workbench_disk_for_aaa(cfg_.hdf);
     }
   }
@@ -1889,6 +1869,21 @@ bool Machine::cdtv_kick13_valid() const {
   return hdr == 0x1111u && ver == 34u;
 }
 
+// From here on the configuration names disks that can be read and written in place.
+void Machine::open_hd_images() {
+  hd_image_error_.clear();
+  for (std::string* path : {&cfg_.hdf, &cfg_.hd1, &cfg_.scsi_hd0, &cfg_.scsi_hd1}) {
+    *path = open_hd_image_noted(*path);
+  }
+}
+
+std::string Machine::open_hd_image_noted(const std::string& path) {
+  const HdImage image = open_hd_image(path);
+  if (!image.message.empty()) note("disk: " + image.message + "\n");
+  if (image.failed) hd_image_error_ += (hd_image_error_.empty() ? "" : "\n") + image.message;
+  return image.path;
+}
+
 void Machine::note(const std::string& s) {
   if (log_.size() < 200000) log_ += s;
 }
@@ -2166,6 +2161,7 @@ void Machine::reset() {
 
 void Machine::hot_attach_expansions(const Config& new_cfg) {
   cfg_ = new_cfg;
+  open_hd_images();
   if (cfg_.a1200 && cfg_.micronik_z3i && cfg_.busboard_card == 0) {
     cfg_.busboard_card = 1;
   }
@@ -6167,7 +6163,10 @@ void Machine::set_turbo_hd(bool on) {
   }
 }
 
-bool Machine::attach_hd_live(int slot, const std::string& path, bool ro) {
+bool Machine::attach_hd_live(int slot, const std::string& image_path, bool ro) {
+  hd_image_error_.clear();
+  const std::string path = open_hd_image_noted(image_path);
+  if (!hd_image_error_.empty()) return false;
   if (sam460_active()) {
     int hd_num = (slot == 1) ? 2 : 1;
     if (hd_num == 1) cfg_.hdf = path; else cfg_.hd1 = path;

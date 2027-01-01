@@ -1989,6 +1989,11 @@ bool load_model_profile(int model_id) {
 
 bool g_prn_pdf_dialog = true;
 
+void report_hd_image_error(HWND owner) {
+  if (!g_mac || g_mac->hd_image_error().empty()) return;
+  MessageBoxW(owner, widen(g_mac->hd_image_error()).c_str(), L"Hard Drives", MB_OK | MB_ICONWARNING);
+}
+
 void rebuild() {
   if (g_cfg.bridge_card > 0) {
     if (g_cfg.pc_hd_path.empty()) {
@@ -2063,6 +2068,7 @@ void rebuild() {
   update_window_title();
   sync_disks_window();
   a500::expwin::refresh_bridge_console();
+  report_hd_image_error(g_hwnd);
 }
 
 LARGE_INTEGER g_qpc_freq{};
@@ -3912,14 +3918,14 @@ void handle_dropped_files(HWND owner, HDROP hdrop, int preferred_floppy_unit) {
         sync_storage_menus();
         sync_disks_window();
       }
-    } else if (ext == ".hdf") {
+    } else if (ext == ".hdf" || ext == ".hdz") {
       if (g_cfg.cdtv || g_cfg.cd32) {
         MessageBoxW(owner,
                     g_cfg.cd32 ? L"Amiga CD32 does not have a hard drive option."
                                : L"Amiga CDTV does not have a hard drive option.",
                     L"Hard Drives", MB_OK | MB_ICONINFORMATION);
       } else {
-        // Attach dropped .HDF live without resetting the machine.
+        // Attach dropped .HDF / .HDZ live without resetting the machine.
         int slot = 0;
         if (!g_cfg.hdf.empty() &&
             (g_cfg.a600 || g_cfg.a1200 || g_cfg.walker || g_cfg.a4000 != 0 || g_cfg.a3000 != 0 || g_cfg.a2500 != 0)) {
@@ -3935,6 +3941,7 @@ void handle_dropped_files(HWND owner, HDROP hdrop, int preferred_floppy_unit) {
         }
         if (g_mac) {
           g_mac->attach_hd_live(slot, path, slot == 0 ? g_cfg.hd0_ro : g_cfg.hd1_ro);
+          report_hd_image_error(owner);
         }
         save_roms();
         check_ram_menu();
@@ -4962,7 +4969,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                  : L"Amiga CDTV does not have a hard drive option.",
                       L"Hard Drives", MB_OK | MB_ICONINFORMATION);
         } else {
-          auto p = open_file(hwnd, L"Hardfile\0*.hdf;*.img\0All\0*.*\0");
+          auto p = open_file(hwnd, L"Hardfile\0*.hdf;*.hdz;*.img\0All\0*.*\0");
           if (!p.empty()) { g_cfg.hdf = p; save_roms(); check_ram_menu(); rebuild(); }
         }
       } else if (id == kIdLoadBoot) {
@@ -5237,7 +5244,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                       L"GVP HD8+ and GVP A530 support 1 hard drive only (HD0 at SCSI ID 0; no CD-ROM).",
                       L"Hard Drives", MB_OK | MB_ICONINFORMATION);
         } else {
-          std::string p = open_file(hwnd, L"Hardfile (*.hdf;*.img)\0*.hdf;*.img\0All files\0*.*\0");
+          std::string p = open_file(hwnd, L"Hardfile (*.hdf;*.hdz;*.img)\0*.hdf;*.hdz;*.img\0All files\0*.*\0");
           if (!p.empty()) {
             const bool had_hd = !g_cfg.hdf.empty() || !g_cfg.hd1.empty();
             if (slot == 0) g_cfg.hdf = p;
@@ -6575,7 +6582,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         check_ram_menu();
         rebuild();
       } else if (id == kIdScsiHd0Attach || id == kIdScsiHd1Attach) {
-        std::string p = open_file(hwnd, L"SCSI Hard Disk (*.hdf;*.img)\0*.hdf;*.img\0All files\0*.*\0");
+        std::string p = open_file(hwnd, L"SCSI Hard Disk (*.hdf;*.hdz;*.img)\0*.hdf;*.hdz;*.img\0All files\0*.*\0");
         if (!p.empty()) {
           if (id == kIdScsiHd0Attach) g_cfg.scsi_hd0 = p;
           else g_cfg.scsi_hd1 = p;
