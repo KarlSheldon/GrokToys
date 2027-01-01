@@ -25,6 +25,14 @@ struct AaaPatchReport {
 // list: everything that fits below $80000000, and the AAA Chip RAM above 2 MB (memory.c).
 AaaPatchReport patch_kickstart_for_aaa(std::vector<uint8_t>& kick);
 
+// Kickstart 3.x without its workbench.library: that of the A4000T, 40.70. LoadWB then needs
+// LIBS:workbench.library, which only the A4000T's own Workbench disks have.
+bool kickstart_lacks_workbench(const std::vector<uint8_t>& kick);
+// A Kickstart 3.1 with workbench.library for an A4000, going by its modules.
+bool kickstart_has_workbench_for_a4000(const std::vector<uint8_t>& kick);
+// The first such ROM file in the folders, by name, or "".
+std::string find_kickstart_with_workbench(const std::vector<std::string>& folders);
+
 // Generate real AmigaOS 68k hunk binaries for the GrokToys Ai-AAA environment:
 // - 68060.library: Exec Resident library exposing 68060-64 4 GB extended memory
 //   and 64-bit data-path vectors (Get64MemInfo, Read64Ext, Write64Ext, Copy64Ext)

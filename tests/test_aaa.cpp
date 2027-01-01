@@ -480,6 +480,131 @@ static void test_large_disk() {
   fs::remove_all(dir);
 }
 
+// Disks stay in their files: a large one opens at once, and every write is saved.
+static void test_disk_files() {
+  namespace fs = std::filesystem;
+  const auto dir = fs::temp_directory_path() / "a500-disk-files";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const auto make = [&](const char* name, uint64_t bytes) {
+    const auto path = (dir / name).string();
+    std::ofstream(path, std::ios::binary) << "first";
+    a500::allow_holes(path);
+    fs::resize_file(path, bytes);
+    return path;
+  };
+  const auto at = [](const std::string& path, uint64_t offset) {
+    std::ifstream in(path, std::ios::binary);
+    in.seekg(static_cast<std::streamoff>(offset));
+    return in.get();
+  };
+  constexpr uint64_t kLarge = 55ull << 30;
+  const auto large = make("large.hdf", kLarge), small = make("small.hdf", 2u << 20);
+  {
+    auto disk = a500::DiskFile::open(large, false);
+    std::array<uint8_t, 512> a{}, b{};
+    a.fill(0x5A);
+    const uint64_t last = kLarge / 512 - 1;
+    bool right = disk && disk->size() == kLarge;
+    for (const uint64_t sector : {uint64_t{7}, uint64_t{8388608}, last}) {
+      disk->read_sector(sector, b.data());  // into the cache, which the write has to change too
+      right = right && b[0] == 0 && disk->write_sector(sector, a.data()) && at(large, sector * 512) == 0x5A;
+      disk->read_sector(sector, b.data());
+      right = right && a == b;
+    }
+    disk->read_sector(8388609, b.data());
+    right = right && b[0] == 0 && !disk->write_sector(last + 1, a.data());
+    expect(right, "a 55 GB disk image is read and written in its file");
+    auto locked = a500::DiskFile::open(small, true);
+    expect(locked && locked->read_only() && !locked->write_sector(1, a.data()) && at(small, 512) == 0, "a read-only disk image is not written");
+    expect(!a500::DiskFile::open((dir / "none.hdf").string(), false), "a disk image that is not there does not open");
+  }
+
+  a500::Config cfg;
+  cfg.a4000 = 2;
+  cfg.hdf = large;
+  const auto start = std::chrono::steady_clock::now();
+  {
+    a500::Machine mac(cfg);
+    expect(std::chrono::steady_clock::now() - start < std::chrono::seconds(20) && mac.hd_present(0) && mac.hd_bytes(0) == kLarge,
+           "the IDE controller opens a 55 GB disk without loading it");
+    const auto command = [&](uint32_t sector, uint8_t code) {
+      mac.write8(0xDD202Au, 1);
+      mac.write8(0xDD202Eu, static_cast<uint8_t>(sector));
+      mac.write8(0xDD2032u, static_cast<uint8_t>(sector >> 8));
+      mac.write8(0xDD2036u, static_cast<uint8_t>(sector >> 16));
+      mac.write8(0xDD203Au, static_cast<uint8_t>(0xE0u | (sector >> 24)));
+      mac.write8(0xDD203Eu, code);
+    };
+    const uint32_t sector = 100000000;
+    command(sector, 0x30);
+    for (int i = 0; i < 256; ++i) mac.write16(0xDD2020u, 0xC3C3);
+    expect(at(large, uint64_t{sector} * 512) == 0xC3, "a write over IDE is in the file at once, also beyond 4 GB");
+    command(sector, 0x20);
+    bool right = true;
+    for (int i = 0; i < 256; ++i) right = mac.read16(0xDD2020u) == 0xC3C3 && right;
+    expect(right, "and IDE reads it back");
+  }
+
+  cfg.no_work_disk = true;
+  expect(!a500::Machine(cfg).hd_present(1), "HD1 stays empty when the user detached it");
+
+  // A partition beyond 4 GB must not be mounted over IDE, whose driver would wrap around.
+  for (const bool far : {false, true}) {
+    const auto path = make(far ? "far.hdf" : "near.hdf", 6ull << 30);
+    std::array<uint8_t, 512> part{};
+    const auto put = [&](size_t o, uint32_t v) {
+      for (int i = 0; i < 4; ++i) part[o + i] = static_cast<uint8_t>(v >> (24 - 8 * i));
+    };
+    std::memcpy(part.data(), "PART", 4);
+    put(4, 64);
+    put(20, 1);
+    put(128 + 3 * 4, 16);
+    put(128 + 5 * 4, 128);
+    put(128 + 10 * 4, far ? 4096 : 4095);
+    a500::DiskFile::open(path, false)->write_sector(1, part.data());
+    a500::Config with_ide;
+    with_ide.aaa = true;
+    with_ide.aaa_fast_mb = 64;
+    with_ide.a4000 = 2;
+    with_ide.hdf = path;
+    a500::Machine ide(with_ide);
+    ide.write8(0xDD202Au, 1);
+    ide.write8(0xDD202Eu, 1);
+    ide.write8(0xDD2032u, 0);
+    ide.write8(0xDD2036u, 0);
+    ide.write8(0xDD203Au, 0xE0);
+    ide.write8(0xDD203Eu, 0x20);
+    std::array<uint16_t, 256> got{};
+    for (auto& word : got) word = ide.read16(0xDD2020u);
+    uint32_t sum = 0;
+    for (int i = 0; i < 128; i += 2) sum += (uint32_t{got[i]} << 16) | got[i + 1];
+    expect(got[11] == (far ? 2 : 1) && (!far || sum == 0), far ? "IDE hides a partition beyond 4 GB" : "IDE leaves a partition up to 4 GB alone");
+  }
+
+  a500::Config aaa;
+  aaa.aaa = true;
+  aaa.a2090 = true;
+  aaa.commodore_scsi_ctrl = 5;
+  aaa.scsi_hd0 = small;
+  auto settled = aaa;
+  settled.hdf = (dir / "." / "small.hdf").string();
+  settled.hd1 = small;
+  settled.scsi_hd1 = small;
+  a500::settle_hard_disks(settled);
+  expect(settled.hdf.empty() && settled.hd1.empty() && settled.scsi_hd1.empty() && settled.scsi_hd0 == small, "a disk is attached only once");
+  settled.hdf = large;
+  a500::settle_hard_disks(settled);
+  expect(settled.hdf == large && settled.scsi_hd0 == small, "a second disk stays on IDE");
+  expect(a500::same_disk("media/x.hdz", "media/x.hdz.unpacked.hdf") && !a500::same_disk("media/x.hdz", "media/y.hdz") && !a500::same_disk("", ""),
+         "an .hdz and its unpacked disk are the same");
+  aaa.aaa_fast_mb = 64;
+  a500::Machine mac(aaa);
+  std::array<uint8_t, 512> block{};
+  block.fill(0x77);
+  expect(mac.gvp().transfer_target(0, 4096, block.data(), 512, true) == 0 && at(small, 4096) == 0x77, "a small SCSI disk saves what is written");
+}
+
 static void test_planar_mode(a500::Machine& mac) {
   const uint32_t C = 0x00DFF000u;
   const uint32_t plane = 0x00040000u, stride = 104;  // 832 pixels wide, 800 shown
@@ -667,7 +792,183 @@ static void test_mary_dma(a500::Machine& mac) {
   aaa.write32(0x4CC, 0);
 }
 
+// The Kickstart 3.1 of the A4000T leaves the Workbench to the disk.
+static void test_kickstart_without_workbench() {
+  namespace fs = std::filesystem;
+  auto t = fake_kickstart();
+  put32(t, 12, (40u << 16) | 70u);
+  expect(a500::kickstart_lacks_workbench(t) && !a500::kickstart_has_workbench_for_a4000(t), "a Kickstart without workbench.library is noticed");
+  auto good = t;
+  const auto resident = [&](size_t at, const char* name) {
+    good[at] = 0x4A;
+    good[at + 1] = 0xFC;
+    put32(good, at + 2, 0x00F80000u + static_cast<uint32_t>(at));
+    put32(good, at + 6, 0x00F80000u + static_cast<uint32_t>(at) + 64);
+    put32(good, at + 14, 0x00F80000u + static_cast<uint32_t>(at) + 32);
+    std::memcpy(good.data() + at + 32, name, std::strlen(name) + 1);
+  };
+  resident(0x5000, "workbench.library");
+  expect(!a500::kickstart_lacks_workbench(good) && !a500::kickstart_has_workbench_for_a4000(good), "a Kickstart for another Amiga is not offered");
+  resident(0x5100, "A4000 bonus");
+  expect(a500::kickstart_has_workbench_for_a4000(good), "a Kickstart for the A4000 is recognised");
+  expect(!a500::kickstart_lacks_workbench({}) && !a500::kickstart_has_workbench_for_a4000({}), "a missing ROM is not judged");
+
+  const fs::path dir = fs::temp_directory_path() / "groktoys_kickstart_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const auto save = [&](const char* name, const std::vector<uint8_t>& d) {
+    std::ofstream(dir / name, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+  };
+  save("a.rom", t);
+  save("b.rom", std::vector<uint8_t>(1000));
+  expect(a500::find_kickstart_with_workbench({(dir / "none").string(), dir.string()}).empty(), "no Kickstart with a Workbench is found when there is none");
+  save("c.rom", good);
+  expect(a500::find_kickstart_with_workbench({(dir / "none").string(), dir.string()}) == (dir / "c.rom").string(), "the Kickstart with a Workbench is found");
+  fs::remove_all(dir);
+}
+
+// The processors of the CPU menu.
+static void test_cpu_choices() {
+  using a500::CpuChoice;
+  using Bus = a500::Bus;
+  struct Want {
+    CpuChoice choice;
+    Bus::CpuModel cpu;
+    Bus::FpuModel fpu;
+    Bus::MmuModel mmu;
+    bool is_64;
+    const char* label;
+  };
+  const Want want[] = {
+      {CpuChoice::M68030_68881, Bus::CpuModel::M68030, Bus::FpuModel::M68881, Bus::MmuModel::Internal68030, false, ": 68030 + 68881 ("},
+      {CpuChoice::M68030_68882, Bus::CpuModel::M68030, Bus::FpuModel::M68882, Bus::MmuModel::Internal68030, false, ": 68030 + 68882 ("},
+      {CpuChoice::M68040, Bus::CpuModel::M68040, Bus::FpuModel::Internal68040, Bus::MmuModel::Internal68040, false, ": 68040 ("},
+      {CpuChoice::M68060, Bus::CpuModel::M68060, Bus::FpuModel::Internal68060, Bus::MmuModel::Internal68060, false, ": 68060 ("},
+      {CpuChoice::M68060_64, Bus::CpuModel::M68060, Bus::FpuModel::Internal68060, Bus::MmuModel::Internal68060, true, ": 68060-64 ("},
+  };
+  a500::Config cfg;
+  cfg.a4000 = 2;
+  cfg.aaa = true;
+  cfg.aaa_fast_mb = 64;
+  cfg.no_work_disk = true;
+  for (const Want& w : want) {
+    cfg.mmu_override = 1;  // a choice from the full menus gives way
+    a500::choose_cpu(cfg, w.choice);
+    const auto m = std::make_unique<a500::Machine>(cfg);
+    const auto label = m->cpu_label();
+    expect(a500::cpu_choice(cfg) == w.choice && m->cpu_model() == w.cpu && m->fpu_model() == w.fpu && m->mmu_model() == w.mmu && m->cpu_mmu() &&
+               m->cpu_64bit() == w.is_64 && (m->fast64_base() != 0) == w.is_64,
+           "the chosen processor is in the Amiga");
+    expect(label.find(w.label) != std::string::npos && label.find('[') == std::string::npos, "the status bar names it");
+  }
+  cfg.cpu_override = 0;
+  expect(a500::Machine(cfg).cpu_64bit(), "without a choice it is the 68060-64");
+  cfg.cpu_override = 11;
+  expect(a500::cpu_choice(cfg) == CpuChoice::Other, "a processor without an FPU is not in the menu");
+}
+
+// The CD-ROM drive, SCSI unit 2 of the A4091.
+static void test_scsi_cdrom() {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "groktoys_cdrom_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const std::string one = (dir / "one.iso").string(), two = (dir / "two.iso").string();
+  a500::create_iso9660(one, "ONE", {{"A.TXT", {1, 2, 3}}});
+  a500::create_iso9660(two, "TWO", {{"B.TXT", {4, 5, 6}}});
+
+  a500::Config cfg;
+  cfg.a4000 = 2;
+  cfg.aaa = true;
+  cfg.cpu_override = 13;
+  cfg.commodore_scsi_ctrl = 5;
+  cfg.a2090 = true;
+  cfg.aaa_fast_mb = 64;
+  cfg.z3_ram_mb = 0;
+  cfg.no_work_disk = true;
+  a500::Machine first(cfg);
+  auto& drive = first.gvp();
+  const auto cmd = [&](std::vector<uint8_t> cdb, std::vector<uint8_t>& in) {
+    cdb.resize(10);
+    return drive.exec_cdrom_cdb(cdb.data(), 10, in);
+  };
+  std::vector<uint8_t> in;
+  expect(cmd({0x12, 0, 0, 0, 36}, in) == 0 && in.size() == 36 && in[0] == 5 && in[1] == 0x80, "the drive says it is a CD-ROM drive");
+  expect(cmd({0x00}, in) == 2 && cmd({0x03, 0, 0, 0, 18}, in) == 0 && in[2] == 2 && in[12] == 0x3A, "an empty drive is not ready");
+  a500::CdRomImage cd;
+  expect(a500::load_cdrom_image(one, cd), "the test CD loads");
+  drive.insert_cdrom(std::move(cd), true);
+  expect(cmd({0x00}, in) == 0 && cmd({0x28, 0, 0, 0, 0, 16, 0, 0, 1, 0}, in) == 0 && in.size() == 2048 && std::memcmp(&in[1], "CD001", 5) == 0,
+         "sectors of 2048 bytes are read");
+  // The driver divides by the geometry, so an answer without one stops the Amiga.
+  expect(cmd({0x1A, 0, 4, 0, 254}, in) == 2 && in.empty() && cmd({0x03, 0, 0, 0, 18}, in) == 0 && in[2] == 5 && in[12] == 0x24,
+         "the drive has no hard disk geometry");
+  expect(cmd({0x1A, 0, 0x3F, 0, 254}, in) == 0 && in.size() > 12, "the pages of a CD-ROM drive are still there");
+  expect(cmd({0x2A, 0, 0, 0, 0, 0, 0, 0, 1}, in) == 2, "the CD cannot be written");
+
+  a500::Machine m(cfg);
+  expect(m.gvp_cdrom_ready() && !m.cdrom_inserted(), "the A4000 with an A4091 has an empty CD-ROM drive");
+  expect(m.insert_cdrom(one) && m.gvp().cdrom_inserted() && m.cdrom_volume_id() == "ONE", "a CD goes into the empty drive at once");
+  expect(m.insert_cdrom(two) && m.cdrom_inserted() && !m.gvp().cdrom_inserted(), "a swapped CD leaves the drive empty first");
+  for (int i = 0; i < 230; ++i) m.run_frame();
+  expect(m.gvp().cdrom_inserted() && m.cdrom_volume_id() == "TWO", "then the new CD is in the drive");
+  m.eject_cdrom();
+  expect(!m.cdrom_inserted() && m.gvp_cdrom_ready(), "the CD is ejected");
+  cfg.cdrom = one;
+  const auto last = std::make_unique<a500::Machine>(cfg);
+  expect(last->gvp().cdrom_inserted(), "a CD from the settings is in the drive at the start");
+  fs::remove_all(dir);
+}
+
 // Compressed hard disk images: unpacking, damage, and a working disk that keeps the changes.
+static void test_damaged_disk() {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "groktoys_damaged_disk_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const std::string hdf = (dir / "disk.hdf").string();
+  const auto d = large_disk();
+  std::ofstream(hdf, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+  a500::allow_holes(hdf);
+  a500::format_blank_partitions(hdf, {1, 2, 3}, 0);
+  uint32_t file = 0;
+  {
+    a500::FfsVolume v(hdf, 0);
+    v.make_dir("S");
+    v.add_file("S/Startup", std::vector<uint8_t>(100000, 65), 0, {1, 2, 3});
+    v.commit();
+    file = v.find("S/Startup").block;
+  }
+  const uint64_t start = 4096, root = (1024ull * 4096 - 1 + 2) / 2;
+  const auto change = [&](uint64_t block, size_t at, uint32_t value) {  // and keep the checksum right
+    std::fstream f(hdf, std::ios::binary | std::ios::in | std::ios::out);
+    std::array<uint8_t, 512> b{};
+    f.seekg(static_cast<std::streamoff>((start + block) * 512));
+    f.read(reinterpret_cast<char*>(b.data()), 512);
+    const auto get = [&](size_t o) { return (uint32_t{b[o]} << 24) | (uint32_t{b[o + 1]} << 16) | (uint32_t{b[o + 2]} << 8) | b[o + 3]; };
+    const auto put = [&](size_t o, uint32_t v) {
+      for (int i = 0; i < 4; ++i) b[o + i] = static_cast<uint8_t>(v >> (24 - 8 * i));
+    };
+    const uint32_t before = get(at);
+    put(at, value);
+    put(20, get(20) + before - value);
+    f.seekp(static_cast<std::streamoff>((start + block) * 512));
+    f.write(reinterpret_cast<const char*>(b.data()), 512);
+    return before;
+  };
+  expect(a500::boot_volume_damage(hdf).empty(), "a good disk is not damaged");
+  change(root, 78 * 4, 0);
+  expect(a500::boot_volume_damage(hdf).empty(), "a disk that was in use when the emulator stopped is not damaged");
+  const uint32_t type = change(file, 0, 0);
+  expect(a500::boot_volume_damage(hdf).starts_with("block " + std::to_string(file)), "a lost file header is found");
+  change(file, 0, type);
+  const uint32_t more = change(file, 126 * 4, 77777);
+  expect(more != 0 && a500::boot_volume_damage(hdf).starts_with("block 77777"), "a lost block list is found");
+  change(file, 126 * 4, more);
+  expect(a500::boot_volume_damage(hdf).empty(), "and the repaired disk is good again");
+  expect(a500::boot_volume_damage((dir / "none.hdf").string()).empty(), "no disk, no damage");
+}
+
 static void test_hdz() {
   namespace fs = std::filesystem;
   // Made by zlib: letters, and zeros around a few digits, in Huffman codes of its own.
@@ -909,6 +1210,11 @@ int main() {
   test_kickstart_patch();
   test_filesystem_patch();
   test_large_disk();
+  test_disk_files();
+  test_damaged_disk();
+  test_kickstart_without_workbench();
+  test_cpu_choices();
+  test_scsi_cdrom();
   test_disk_patch();
   test_planar_mode(mac);
   test_scroll_and_sprites(mac);
@@ -921,6 +1227,13 @@ int main() {
   expect(lib60.size() > 160 && be32(lib60, 0) == 0x000003F3u, "68060.library is valid Amiga HUNK executable");
   expect(scr.size() > 96 && be32(scr, 0) == 0x000003F3u, "AAAScreenModes is valid Amiga HUNK executable");
   expect(mary.size() > 120 && be32(mary, 0) == 0x000003F3u, "AAAMaryAudio is valid Amiga HUNK executable");
+  // It may call the CPU a 68060 only after GETMEM64 (4E7C A010) has worked: exec crashes on a 68030 otherwise.
+  const std::vector<uint8_t> probe = {0x4E, 0x7C, 0xA0, 0x10}, flags = {0x00, 0x6E, 0x00, 0xFF, 0x01, 0x28};
+  const auto probed = std::search(lib60.begin(), lib60.end(), probe.begin(), probe.end());
+  expect(probed != lib60.end() && std::search(lib60.begin(), probed, flags.begin(), flags.end()) == probed &&
+             std::search(probed, lib60.end(), flags.begin(), flags.end()) != lib60.end(),
+         "68060.library looks for a 68060-64 before it says so");
+
   // Check RT_MATCHWORD ($4AFC) inside 68060.library code hunk (offset 32 header + 4 bytes moveq/rts = 36)
   expect(lib60[36] == 0x4Au && lib60[37] == 0xFCu, "68060.library contains Exec Resident RomTag ($4AFC)");
   expect(a500::write_aaa_os_patches("build/aaa_patches"), "OS patch files written");

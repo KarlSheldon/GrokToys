@@ -321,6 +321,43 @@ std::vector<uint8_t> FfsVolume::read(const Entry& file) {
 
 bool FfsVolume::bitmap_valid() { return get(load_header(root_), 78) == 0xFFFFFFFFu; }
 
+void FfsVolume::check() {
+  std::set<uint32_t> seen;
+  std::vector<uint32_t> todo{root_};
+  while (!todo.empty()) {
+    const uint32_t at = todo.back();
+    todo.pop_back();
+    if (!seen.insert(at).second) throw FfsError("block " + std::to_string(at) + " is used twice");
+    Block b;
+    try {
+      b = load_header(at);
+    } catch (const FfsError&) {
+      throw FfsError("block " + std::to_string(at) + " is not the directory or file it should be");
+    }
+    const uint32_t kind = get(b, 127);
+    if (at != root_ && get(b, 124) != 0) todo.push_back(get(b, 124));
+    if (kind == kSecRoot || kind == kSecDir) {
+      for (int i = 0; i < kHashSize; ++i) {
+        if (get(b, 6 + i) != 0) todo.push_back(get(b, 6 + i));
+      }
+    } else if (kind == kSecFile && get(b, 126) != 0) {
+      todo.push_back(get(b, 126));  // more of its block list
+    }
+  }
+}
+
+std::string boot_volume_damage(const std::string& path) {
+  if (FfsVolume::partition_count(path) == 0) return {};
+  try {
+    FfsVolume volume(path, 0);
+    if (!volume.bitmap_valid()) volume.check();
+  } catch (const FfsError& e) {
+    const std::string why = e.what();
+    return why.starts_with("block ") || why == "no root block" || why == "damaged directory or file header" ? why : std::string();
+  }
+  return {};
+}
+
 void FfsVolume::load_bitmap() {
   if (bitmap_loaded_) return;
   if (!bitmap_valid()) throw FfsError("the volume has not been validated yet");

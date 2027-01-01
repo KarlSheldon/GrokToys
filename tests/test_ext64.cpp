@@ -311,7 +311,7 @@ void test_high_memory() {
       }
     }
   }
-  const uint64_t info[] = {kHigh, kHighSize, kHigh + kShared, kHighSize - kShared, 0x7E02};
+  const uint64_t info[] = {kHigh, kHighSize, kHigh + kShared, kHighSize - kShared, 0xFE03};
   for (int i = 0; i < 5; ++i) {
     m.run({0x4E7C, ext(0, 10, 0, i, 0)});
     expect(m.cpu.d64(0) == info[i], "GETMEM64");
@@ -387,6 +387,9 @@ void test_guards() {
     else if (page == 4) good = mode == 0 && fn < 12;
     else if (page == 5) good = fn < 12 ? mode == 2 || (fn != 7 && (mode == 3 || mode == 4)) : dn == 0 && ((fn == 12 && mode == 4) || (fn == 13 && mode == 3));
     else if (page == 6) good = mode == 0;
+    else if (fn < 2) good = (e & 63) < 7;  // page 7, the MMU
+    else if (fn == 2) good = dn == 0 && (mode == 2 || (e & 63) == 0);
+    else good = fn <= 8 && mode == 2;
     defined += good;
     for (int i = 0; i < 8; ++i) m.cpu.set_d64(i, 0x100000060u), m.cpu.a[i] = 0x4000;
     m.ram.w64(0x4000, 3);
@@ -413,6 +416,225 @@ void test_guards() {
     m.run({0x4E7C, ext(2, 7, 0, 0, 5)});
     expect(m.trapped(4) && m.cpu.d[0] == 7, "$4E7C is illegal on every other processor");
   }
+}
+
+// The MMU of page 7. Registers: 0 TC64, 1 URP64, 2 SRP64, 3 and 4 TT64, 5 MMUSR64, 6 FAR64.
+struct MmuCpu : Cpu {
+  void set(int rc, uint64_t v) {
+    cpu.set_d64(7, v);
+    run({0x4E7C, ext(7, 1, 7, rc >> 3, rc & 7)});
+  }
+  uint64_t get(int rc) {
+    run({0x4E7C, ext(7, 0, 7, rc >> 3, rc & 7)});
+    return cpu.d64(7);
+  }
+  // One instruction with D1.Q as its address and D0.Q as its data
+  void op(uint16_t e, uint64_t addr, uint64_t data = 0, bool user = false) {
+    cpu.set_d64(1, addr), cpu.set_d64(0, data);
+    start({0x4E7C, e}, user ? 0 : 0x2700);
+    cpu.step();
+  }
+  uint64_t descriptor(uint64_t at) { return at >= kHigh ? high64(at) : ram.r64(static_cast<uint32_t>(at)); }
+  uint64_t high64(uint64_t at) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) v = (v << 8) | ram.high[at - kHigh + static_cast<uint64_t>(i)];
+    return v;
+  }
+  void table(uint64_t at, uint64_t v) {
+    if (at < kHigh) return ram.w64(static_cast<uint32_t>(at), v);
+    for (int i = 7; i >= 0; --i, v >>= 8) ram.high[at - kHigh + static_cast<uint64_t>(i)] = static_cast<uint8_t>(v);
+  }
+};
+
+void test_mmu() {
+  const uint16_t load = ext(5, 6, 0, 2, 1), store = ext(5, 11, 0, 2, 1);
+  const uint16_t testr = ext(7, 3, 0, 2, 1), testw = ext(7, 4, 0, 2, 1), plpar = ext(7, 5, 0, 2, 1), plpaw = ext(7, 6, 0, 2, 1);
+  const uint16_t ldphys = ext(7, 7, 0, 2, 1), stphys = ext(7, 8, 0, 2, 1);
+  MmuCpu m;
+  for (int rc = 0; rc < 7; ++rc) m.set(rc, 0x1234567800000000u + static_cast<uint64_t>(rc));
+  bool same = true;
+  for (int rc = 0; rc < 7; ++rc) same = same && m.get(rc) == 0x1234567800000000u + static_cast<uint64_t>(rc);
+  expect(same, "MOVEC.Q writes and reads the MMU registers");
+  for (int fn = 0; fn <= 8; ++fn) {
+    m.op(ext(7, fn, 0, fn == 2 || fn < 2 ? 0 : 2, fn == 2 ? 0 : 1), kHigh, 5, true);
+    expect(m.trapped(8) && m.cpu.d64(0) == 5 && m.ram.r32(kStack - 6) == kCode, "a user program cannot use the MMU instructions");
+  }
+  m.cpu.reset();
+  expect(m.get(0) == 0 && m.get(1) == 0 && m.get(6) == 0, "a reset switches the MMU off");
+
+  // 4 KB pages at $123_45678000, with the tables in low memory or above 4 GB
+  const uint64_t va = 0x12345678000u, data = 0xFEDCBA9876543210u;
+  for (const uint64_t tables : {uint64_t{0x20000}, kHigh + 0x8000}) {
+    const uint64_t l1 = tables, l2 = tables + 0x1000, l3 = tables + 0x2000, l4 = tables + 0x3000;
+    const uint64_t d1 = l1 + (va >> 39 & 511) * 8, d2 = l2 + (va >> 30 & 511) * 8, d3 = l3 + (va >> 21 & 511) * 8, d4 = l4 + (va >> 12 & 511) * 8;
+    m.cpu.reset();
+    m.cpu.dfc = 5;
+    std::fill(m.ram.high.begin(), m.ram.high.end(), uint8_t{0});
+    m.table(d1, l2 | 1), m.table(d2, l3 | 1), m.table(d3, l4 | 1);
+    m.table(d4, (kHigh + 0x2000) | 1);
+    m.table(d4 + 8, 0x40000 | 1);  // the next page is in low memory
+    m.set(1, l1), m.set(2, l1);
+    m.op(load, va);
+    expect(m.trapped(2) && m.get(6) == va && (m.get(5) & 0x20), "without TC64 a virtual address has no memory");
+    m.set(0, 0x8000);
+    m.op(testw, va + 0x123);
+    expect(m.cpu.d64(0) == ((kHigh + 0x2000) | 0x101) && m.get(5) == m.cpu.d64(0) && m.descriptor(d4) == ((kHigh + 0x2000) | 1),
+           "PTESTW64 tells where a page is and marks nothing");
+    m.op(load, va);
+    expect(!m.trapped(2) && m.cpu.d64(0) == 0 && m.descriptor(d1) == (l2 | 9) && m.descriptor(d4) == ((kHigh + 0x2000) | 9), "a read sets U");
+    m.op(store, va + 0x10, data);
+    expect(m.high64(kHigh + 0x2010) == data && m.descriptor(d4) == ((kHigh + 0x2000) | 0x19) && m.descriptor(d3) == (l4 | 9), "a write goes to the page and sets M");
+    m.op(ldphys, kHigh + 0x2010);
+    expect(m.cpu.d64(0) == data, "LDPHYS.Q is not translated");
+    m.op(stphys, 0x40100, data);
+    m.op(load, va + 0x1100);
+    expect(m.cpu.d64(0) == data && m.ram.r64(0x40100) == data, "a page can be in low memory");
+    m.op(store, va + 0xFFD, data);
+    m.op(load, va + 0xFFD);
+    expect(m.cpu.d64(0) == data && m.ram.high[0x2FFD] == 0xFE && m.ram.r32(0x40000) == 0x98765432u && m.ram.mem[0x40004] == 0x10, "a quadword across two pages");
+    for (int size : {0, 1, 2}) {  // the smaller loads and stores, across the same border
+      const int bytes = 1 << size;
+      const uint64_t at = va + 0x1000 - static_cast<uint64_t>(bytes > 1);
+      m.op(ext(5, 8 + size, 0, 2, 1), at, data);
+      m.op(ext(5, size, 0, 2, 1), at);
+      expect(m.cpu.d64(0) == (data & ((uint64_t{1} << (8 * bytes)) - 1)), "small accesses across two pages");
+    }
+    m.op(plpaw, va + 0x1234);
+    expect(m.cpu.d64(0) == 0x40234 && !m.trapped(2), "PLPAW64");
+
+    // Protection
+    m.table(d4 + 8, 0x40000 | 5);
+    m.op(store, va + 0x1000, 1);
+    expect(m.ram.r64(0x40000) == 1, "a changed table counts after a flush");
+    m.op(ext(7, 2, 0, 0, 0), 0);
+    m.op(store, va + 0xFFC, data);
+    expect(m.trapped(2) && m.get(6) == va + 0x1000 && (m.get(5) & 0xFFF) == 0x104 && m.cpu.d64(0) != 0, "a write-protected page");
+    expect(m.high64(kHigh + 0x2FF8) != 0 && m.ram.r64(0x40000) == 1, "half a store is never done");
+    m.op(load, va + 0x1000);
+    expect(m.cpu.d64(0) == 1, "a write-protected page can be read");
+    m.op(plpaw, va + 0x1000, 77);
+    expect(m.trapped(2) && m.cpu.d64(0) == 77, "PLPAW64 to a write-protected page");
+    m.table(d3, l4 | 0x81);
+    m.op(ext(7, 2, 0, 2, 1), va);
+    m.op(load, va);
+    expect(!m.trapped(2), "the system reads a page of its own");
+    m.op(load, va, 5, true);
+    expect(m.trapped(2) && m.cpu.d64(0) == 5 && m.cpu.pc == handler(2), "a user program does not");
+    m.cpu.dfc = 1;
+    m.op(testr, va);
+    expect((m.cpu.d64(0) & 0xFFF) == 0x090, "PTESTR64 looks for the space in DFC");
+    m.cpu.dfc = 5;
+    m.op(plpar, va);
+    expect(m.cpu.d64(0) == kHigh + 0x2000, "PLPAR64");
+
+    // The user's own tables
+    m.table(d3, l4 | 1);
+    m.set(1, l2);
+    m.op(load, va, 5, true);
+    expect(m.trapped(2) && (m.get(5) >> 9 & 7) == 1, "URP64 is for user programs, SRP64 for the system");
+    m.set(1, l1);
+
+    // Large pages
+    m.table(d3, kHigh | 3);
+    m.op(ext(7, 2, 0, 0, 0), 0);
+    const uint64_t big = (va & ~uint64_t{0x1FFFFF}) + 0x2010;
+    m.op(load, big);
+    expect(m.cpu.d64(0) == data, "a page of 2 MB");
+    m.op(load, big + kHighSize);
+    expect(m.trapped(2) && (m.get(5) & 0x20), "a page without memory behind it");
+    m.table(d2, kHigh | 3);
+    m.op(ext(7, 2, 0, 0, 0), 0);
+    m.op(testr, (va & ~uint64_t{0x3FFFFFFF}) + 0x2010);
+    expect(m.cpu.d64(0) == ((kHigh + 0x2000) | 1), "a page of 1 GB");
+
+    // Invalid descriptors, by level
+    m.table(d2, l3 | 1), m.table(d3, l4 | 1);
+    int level = 1;
+    for (const uint64_t d : {d1, d2, d3, d4}) {
+      const uint64_t was = m.descriptor(d);
+      for (const uint64_t bad : {was & ~uint64_t{1}, was | uint64_t{1} << 48}) {
+        m.table(d, bad);
+        m.op(ext(7, 2, 0, 0, 0), 0);
+        m.op(load, va, 9);
+        expect(m.trapped(2) && (m.get(5) >> 9 & 7) == static_cast<uint64_t>(level), "MMUSR64 names the level of an invalid descriptor");
+      }
+      m.table(d, was);
+      ++level;
+    }
+    for (const uint64_t far : {va | uint64_t{1} << 48, ~uint64_t{7}}) {
+      m.op(load, far);
+      expect(m.trapped(2) && m.get(6) == far && (m.get(5) >> 9 & 7) == 5, "addresses have 48 bits");
+    }
+
+    // Transparent translation: $1_00000000 for the system only, and read-only for all
+    m.set(3, kHigh | 32 << 16 | 0xA000);
+    m.op(load, kHigh + 0x2010);
+    expect(m.cpu.d64(0) == data, "TT64 lets an address through");
+    m.op(load, kHigh + 0x2010, 3, true);
+    expect(m.trapped(2), "TT64 for the system only");
+    m.set(4, kHigh | 32 << 16 | 0xC004);
+    m.op(load, kHigh + 0x2010, 3, true);
+    expect(m.cpu.d64(0) == data, "TT64 for both");
+    m.op(store, kHigh + 0x2010, 3, true);
+    expect(m.trapped(2) && m.high64(kHigh + 0x2010) == data, "TT64 with write protection");
+    // Below 4 GB nothing changes
+    m.op(store, 0x50000, data);
+    m.op(load, 0x50000, 0, true);
+    expect(m.cpu.d64(0) == data, "addresses below 4 GB are left to the 68060's own MMU");
+    m.op(testr, 0x50000);
+    expect(m.cpu.d64(0) == 0, "PTESTR64 below 4 GB");
+    m.op(load, kHigh - 4);
+    expect(m.trapped(2), "no quadword across the 4 GB border");
+  }
+}
+
+// COPY64 through the tables, with a page that the access error handler brings in.
+void test_mmu_copy() {
+  MmuCpu m;
+  const uint64_t va = uint64_t{7} << 32;
+  m.table(0x20000, 0x21000 | 1), m.table(0x21000 + 28 * 8, 0x22000 | 1), m.table(0x22000, 0x23000 | 1);
+  for (uint64_t i = 0; i < 8; ++i) m.table(0x23000 + i * 8, (kHigh + (7 - i) * 0x1000) | 1);  // pages in the opposite order
+  for (uint64_t i = 8; i < 12; ++i) m.table(0x23000 + i * 8, (0x60000 + i * 0x1000) | 1);
+  m.set(1, 0x20000), m.set(2, 0x20000), m.set(0, 0x8000);
+  for (const uint64_t skew : {0, 8, 3}) {
+    for (const uint64_t to_skew : {0, 16, 5}) {
+      for (auto& b : m.ram.high) b = static_cast<uint8_t>(rng());
+      const uint64_t from = va + skew, to = va + 0x8000 + to_skew, n = 1500;
+      m.table(0x23000 + 2 * 8, (kHigh + 5 * 0x1000));  // not there
+      m.table(0x23000 + 10 * 8, (0x6A000 | 5));        // write-protected
+      m.op(ext(7, 2, 0, 0, 0), 0);
+      m.cpu.set_d64(0, n), m.cpu.set_d64(1, from), m.cpu.set_d64(2, to);
+      m.start({0x4E7C, ext(0, 11, 0, 0, 1), 0x4E71}, 0);
+      int faults = 0, steps = 0;
+      while (m.cpu.pc != kCode + 4 && ++steps < 200) {
+        m.cpu.step();
+        if (!m.trapped(2)) continue;
+        ++faults;
+        const uint64_t page = (m.cpu.mmu64_.fault_address - va) >> 12;
+        m.table(0x23000 + page * 8, m.descriptor(0x23000 + page * 8) % 0x1000 == 5 ? 0x6A001 : (kHigh + 0x5000) | 1);
+        m.cpu.mmu64_flush();
+        m.ram.w16(handler(2), 0x4E73);
+      }
+      const auto at = [&](uint64_t a) { const uint64_t p = m.cpu.walk_64(a, false, false, false) & ~uint64_t{0xFFF}; return p >= kHigh ? m.ram.high[p - kHigh + (a & 0xFFF)] : m.ram.mem[p + (a & 0xFFF)]; };
+      bool good = faults == 2 && m.cpu.d64(1) == from + n * 8 && m.cpu.d64(2) == to + n * 8 && m.cpu.d64(0) == n;
+      for (uint64_t i = 0; i < n * 8; ++i) good = good && at(from + i) == at(to + i);
+      expect(good, "COPY64 goes on after the access errors of two pages");
+    }
+  }
+}
+
+// The 68060's own MMU: M is set by the first write, also when a read came before.
+void test_modified_bit() {
+  Cpu m;
+  m.ram.w32(0x20000, 0x20200 | 3), m.ram.w32(0x20200, 0x20400 | 3);
+  for (uint32_t i = 0; i < 64; ++i) m.ram.w32(0x20400 + i * 4, i << 12 | 1);
+  m.cpu.configure_mmu(0x20000, 0x8000, 0);
+  m.cpu.a[0] = 0x6000;
+  m.start({0x2010, 0x2080}, 0);  // move.l (a0),d0; move.l d0,(a0)
+  m.cpu.step();
+  expect((m.ram.r32(0x20400 + 6 * 4) & 0x1F) == 9, "a read sets U only");
+  m.cpu.step();
+  expect((m.ram.r32(0x20400 + 6 * 4) & 0x1F) == 0x19, "a write after it sets M");
 }
 
 void test_task_switch() {
@@ -554,6 +776,9 @@ int main() {
   test_high_memory();
   test_copy();
   test_guards();
+  test_mmu();
+  test_mmu_copy();
+  test_modified_bit();
   test_task_switch();
   std::printf("%d checks ok, %d failed\n", g_ok, g_failed);
   return g_failed ? 1 : 0;

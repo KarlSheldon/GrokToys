@@ -1,5 +1,6 @@
 #include "a500/m68k.hpp"
 
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -9,10 +10,40 @@
 namespace a500 {
 
 namespace {
-inline int popcount16(uint16_t x) {
-  x = static_cast<uint16_t>(x - ((x >> 1) & 0x5555u));
-  x = static_cast<uint16_t>((x & 0x3333u) + ((x >> 2) & 0x3333u));
-  return (((x + (x >> 4)) & 0x0F0Fu) * 0x0101u) >> 8;
+inline int popcount16(uint16_t x) { return std::popcount(x); }
+
+// What DIVU.W and DIVS.W take on a 68000, with the opcode: its microcode subtracts and shifts
+// bit by bit, and gives up at once when the result does not fit.
+int divu_cycles_68000(uint32_t dividend, uint16_t divisor) {
+  if ((dividend >> 16) >= divisor) return 10;
+  const uint32_t high = static_cast<uint32_t>(divisor) << 16;
+  int n = 38;
+  for (int i = 0; i < 15; ++i) {
+    const bool top = (dividend & 0x80000000u) != 0;
+    dividend <<= 1;
+    if (top) {
+      dividend -= high;
+    } else {
+      n += 2;
+      if (dividend >= high) {
+        dividend -= high;
+        --n;
+      }
+    }
+  }
+  return n * 2;
+}
+
+int divs_cycles_68000(int32_t dividend, int16_t divisor) {
+  const uint32_t n1 = dividend < 0 ? 0u - static_cast<uint32_t>(dividend) : static_cast<uint32_t>(dividend);
+  const uint32_t n2 = static_cast<uint32_t>(divisor < 0 ? -static_cast<int32_t>(divisor) : divisor);
+  int n = dividend < 0 ? 7 : 6;
+  if ((n1 >> 16) >= n2) return (n + 2) * 2;
+  n += 55;
+  if (divisor >= 0) n += dividend >= 0 ? -1 : 1;
+  const uint32_t q = n1 / n2;
+  for (int bit = 15; bit > 0; --bit) n += (q >> bit & 1) == 0;
+  return n * 2;
 }
 
 inline int clz32(uint32_t x) {
@@ -253,7 +284,7 @@ void M68k::write32(uint32_t addr, uint32_t v) {
 
 uint16_t M68k::fetch() {
   if (pc & 1) {
-    address_error(pc, true);
+    address_error(pc, true, true);
     throw BusFault();
   }
   // 68020/030 (CACR bit 0) and 68040/060/080 (CACR bit 15) on-chip instruction cache hits in 2 clocks
@@ -317,10 +348,10 @@ void M68k::group2(int vector, uint32_t stacked_pc, int format, uint32_t fault_ad
     int level = vector - 24;
     sr = static_cast<uint16_t>((sr & ~SR_I) | (level << 8));
   }
-  if (bus_.cpu_010_plus()) {
+  if (cached_cpu_010_plus_) {
     // 68010/68020/68EC030/68040/68060 exception frame includes Format/Vector Offset word at +6(SP).
     uint16_t voff = static_cast<uint16_t>((vector * 4) & 0x0FFFu);
-    if (format == 2 && bus_.cpu_030()) {
+    if (format == 2 && cached_cpu_030_) {
       push32(fault_addr);
       push16(static_cast<uint16_t>(0x2000u | voff));
     } else {
@@ -328,7 +359,7 @@ void M68k::group2(int vector, uint32_t stacked_pc, int format, uint32_t fault_ad
     }
     push32(stacked_pc);
     push16(old);
-    if (is_irq && bus_.cpu_030() && (sr & SR_M)) {
+    if (is_irq && cached_cpu_030_ && (sr & SR_M)) {
       // M68030UM 8.1.9: Interrupt with M=1 switches to ISP and pushes a Format $1 throwaway frame.
       sync_sp_from_a7();
       uint16_t m_sr = sr;
@@ -345,7 +376,9 @@ void M68k::group2(int vector, uint32_t stacked_pc, int format, uint32_t fault_ad
     push32(stacked_pc);
     push16(old);
     pc = read32(static_cast<uint32_t>(vector * 4));
-    cycles += 18;
+    // M68000UM Table 8-14, less the bus cycles above and that of the opcode: 34 for most, 38 for
+    // CHK and zero divide, and 44 for an interrupt and 34 for trace, which have no opcode.
+    cycles += is_irq ? 24 : (vector == 5 || vector == 6 || vector == 9) ? 14 : 10;
   }
   handling_fault_ = false;
   stopped = false;
@@ -364,7 +397,7 @@ void M68k::bus_error(uint32_t addr, bool write, bool instr) {
   save_ext64(cached_mmu_active_ ? step_a7_ : a[7]);  // step() puts A7 back after an MMU fault
   set_supervisor(true);
   sr &= ~(SR_T | SR_T0);
-  if (bus_.cpu_030()) {
+  if (cached_cpu_030_) {
     // M68030 Format $A short bus cycle fault frame (16 words = 32 bytes).
     uint16_t fc = (fc_ovr >= 0)
                       ? static_cast<uint16_t>(fc_ovr & 7u)
@@ -403,7 +436,7 @@ void M68k::bus_error(uint32_t addr, bool write, bool instr) {
   stopped = false;
 }
 
-void M68k::address_error(uint32_t addr, bool is_read) {
+void M68k::address_error(uint32_t addr, bool is_read, bool instr) {
   if (handling_fault_) {
     handling_fault_ = false;
     halted = true;
@@ -414,7 +447,7 @@ void M68k::address_error(uint32_t addr, bool is_read) {
   save_ext64(a[7]);
   set_supervisor(true);
   sr &= ~(SR_T | SR_T0);
-  if (bus_.cpu_030()) {
+  if (cached_cpu_030_) {
     // M68030 Format $A short bus/address fault frame (16 words = 32 bytes).
     for (int i = 0; i < 12; ++i) push16(0);
     push16(static_cast<uint16_t>(0xA000u | (3 * 4)));
@@ -425,9 +458,12 @@ void M68k::address_error(uint32_t addr, bool is_read) {
   } else {
     // MC68000 bus/address-error frame (M68000UM Figure 6-7), lowest address first:
     // special status, access address, instruction register, SR, PC.
-    uint16_t fc = (old & SR_S) ? 5 : 1;
-    uint16_t status = static_cast<uint16_t>(((is_read ? 1 : 0) << 4) | (fc & 7));
-    push32(op_pc_ + 2);
+    // The rest of the status word holds what was in the instruction register. After a jump to an
+    // odd address, the PC in the frame is 4 before it; otherwise 2 before the next word to fetch.
+    const uint16_t fc = static_cast<uint16_t>(((old & SR_S) ? 4 : 0) | (instr ? 2 : 1));
+    const uint16_t status =
+        static_cast<uint16_t>((ir_ & 0xFFE0u) | (is_read ? 0x10u : 0u) | (instr ? 0x08u : 0u) | fc);
+    push32(instr ? addr - 4 : pc - 2);
     push16(old);
     push16(ir_);
     push32(addr);
@@ -516,6 +552,14 @@ void M68k::apply_sub(uint32_t dst, uint32_t src, int x, int size, bool sticky_z,
   sr = s;
 }
 
+// CMP and the like: as a subtraction, but X stays.
+void M68k::compare(uint32_t dst, uint32_t src, int size) {
+  const uint16_t x = sr & SR_X;
+  uint32_t res = 0;
+  apply_sub(dst, src, 0, size, false, true, res);
+  sr = static_cast<uint16_t>((sr & ~SR_X) | x);
+}
+
 bool M68k::condition(int cc) const {
   bool n = (sr & SR_N) != 0;
   bool z = (sr & SR_Z) != 0;
@@ -553,7 +597,7 @@ uint32_t M68k::decode_ext_ea(uint32_t base, bool base_valid) {
   int xr = (ext >> 12) & 7;
   uint32_t xn = (ext & 0x8000) ? a[xr] : d[xr];
   if ((ext & 0x0800) == 0) xn = sext(xn, 2);
-  if (bus_.cpu_030()) {
+  if (cached_cpu_030_) {
     int scale = (ext >> 9) & 3;
     xn <<= scale;
     if (ext & 0x0100) {
@@ -708,7 +752,7 @@ void M68k::branch(int disp8) {
     auto disp = static_cast<int16_t>(fetch());
     pc = static_cast<uint32_t>(static_cast<int32_t>(base) + disp);
     cycles += 2;  // fetch(op)=4 + fetch(disp16)=4 + 2 = 10 cycles (M68000UM Table 8-9)
-  } else if (disp8 == 0xFF && bus_.cpu_030()) {
+  } else if (disp8 == 0xFF && cached_cpu_030_) {
     uint32_t base = pc;
     auto disp = static_cast<int32_t>(read_imm(4));
     pc = static_cast<uint32_t>(static_cast<int32_t>(base) + disp);
@@ -775,35 +819,30 @@ void M68k::do_shift(int kind, int dir, int size, uint32_t& value, int count) {
   set_nz(value, size);
 }
 
+// As the 68000 does it, also for digits above 9. V is undefined in the manual, but the same each time.
 void M68k::bcd_add(uint8_t dst, uint8_t src, int x, uint8_t& res, bool& carry) {
-  int lo = (dst & 0xf) + (src & 0xf) + x;
-  int hi = (dst >> 4) + (src >> 4);
-  if (lo > 9) lo += 6;
-  hi += (lo >> 4);
-  lo &= 0xf;
-  if (hi > 9) {
-    hi += 6;
-    carry = true;
-  } else {
-    carry = false;
-  }
-  res = static_cast<uint8_t>(((hi & 0xf) << 4) | lo);
+  const unsigned sum = static_cast<unsigned>(dst) + src + static_cast<unsigned>(x);
+  const unsigned binary = ((src & dst) | (~sum & (src | dst))) & 0x88u;    // carries out of each digit
+  const unsigned decimal = (((sum + 0x66u) ^ sum) & 0x110u) >> 1;          // digits above 9
+  const unsigned fix = (binary | decimal) - ((binary | decimal) >> 2);
+  const unsigned r = sum + fix;
+  res = static_cast<uint8_t>(r);
+  carry = ((binary | (sum & ~r)) & 0x80u) != 0;
+  bcd_overflow(~sum & r);
 }
 
 void M68k::bcd_sub(uint8_t dst, uint8_t src, int x, uint8_t& res, bool& carry) {
-  int lo = (dst & 0xf) - (src & 0xf) - x;
-  int hi = (dst >> 4) - (src >> 4);
-  if (lo < 0) {
-    lo -= 6;
-    hi -= 1;
-  }
-  if (hi < 0) {
-    hi -= 6;
-    carry = true;
-  } else {
-    carry = false;
-  }
-  res = static_cast<uint8_t>(((hi & 0xf) << 4) | (lo & 0xf));
+  const unsigned diff = static_cast<unsigned>(dst) - src - static_cast<unsigned>(x);
+  const unsigned borrow = ((~static_cast<unsigned>(dst) & src) | (~static_cast<unsigned>(dst ^ src) & diff)) & 0x88u;
+  const unsigned r = diff - (borrow - (borrow >> 2));
+  res = static_cast<uint8_t>(r);
+  carry = ((borrow | (~diff & r)) & 0x80u) != 0;
+  bcd_overflow(diff & ~r);
+}
+
+void M68k::bcd_overflow(unsigned bits) {
+  if (!cached_cpu_010_plus_ && (bits & 0x80u)) sr |= SR_V;
+  else sr &= ~SR_V;
 }
 
 void M68k::exec_move(uint16_t op) {
@@ -870,8 +909,8 @@ void M68k::exec_bit_movep(uint16_t op) {
     if (kind == 1) d[ereg] ^= mask;
     else if (kind == 2) d[ereg] &= ~mask;
     else if (kind == 3) d[ereg] |= mask;
-    // M68000UM Table 8-8: Dn BTST +2 (6/10), BCHG/BSET +4 (8/12), BCLR +6 (10/14)
-    cycles += (kind == 0) ? 2 : (kind == 2 ? 6 : 4);
+    // M68000UM Table 8-8: BTST 6, BCHG and BSET up to 8, BCLR up to 10; 2 less for the lower word.
+    cycles += (kind == 0) ? 2 : (kind == 2 ? 6 : 4) - (bit < 16 ? 2 : 0);
     return;
   }
   bit &= 7;
@@ -879,6 +918,7 @@ void M68k::exec_bit_movep(uint16_t op) {
   if (kind == 0 && (mode == 1 || (mode == 7 && ereg >= 4 && !dynamic))) illegal(op_pc_ + 2);
   if (kind == 0 && mode == 7 && ereg == 4) {
     uint32_t imm = read_imm(1);
+    cycles += 2;  // 10
     uint8_t mask = static_cast<uint8_t>(1u << bit);
     if (imm & mask) sr &= ~SR_Z;
     else sr |= SR_Z;
@@ -1099,10 +1139,9 @@ void M68k::exec_cas(uint16_t op) {
     uint32_t addr2 = (ext2 & 0x8000) ? a[rn2] : d[rn2];
     uint32_t mem1 = (size == 2) ? read16(addr1) : read32(addr1);
     uint32_t mem2 = (size == 2) ? read16(addr2) : read32(addr2);
-    uint32_t cmp_res = 0;
-    apply_sub(mem1, dn(dc1, size), 0, size, false, true, cmp_res);
+    compare(mem1, dn(dc1, size), size);
     if (mem1 == dn(dc1, size)) {
-      apply_sub(mem2, dn(dc2, size), 0, size, false, true, cmp_res);
+      compare(mem2, dn(dc2, size), size);
     }
     if (mem1 == dn(dc1, size) && mem2 == dn(dc2, size)) {
       if (size == 2) {
@@ -1123,8 +1162,7 @@ void M68k::exec_cas(uint16_t op) {
   int dc = ext & 7;
   int du = (ext >> 6) & 7;
   uint32_t mem = read_ea(mode, reg, size, true);
-  uint32_t cmp_res = 0;
-  apply_sub(mem, dn(dc, size), 0, size, false, true, cmp_res);
+  compare(mem, dn(dc, size), size);
   if (mem == dn(dc, size)) {
     write_ea(mode, reg, size, dn(du, size));
   } else {
@@ -1172,7 +1210,7 @@ void M68k::exec_cmp2_chk2(uint16_t op) {
 void M68k::exec_fpu(uint16_t op) {
   int cp_id = (op >> 9) & 7;
   // On 68060 / 68080, PCR bit 1 (DFP) disables the FPU and traps to Line-F.
-  if (cp_id != 1 || !bus_.fpu_present() || (bus_.cpu_060_plus() && (pcr & 0x02u) != 0)) illegal(op_pc_ + 2);
+  if (cp_id != 1 || !bus_.fpu_present() || (cached_cpu_060_plus_ && (pcr & 0x02u) != 0)) illegal(op_pc_ + 2);
   int type = (op >> 6) & 7;
   int mode = (op >> 3) & 7;
   int reg = op & 7;
@@ -1774,7 +1812,7 @@ void M68k::mmu_flush_atc() {
 
 void M68k::mmu_flush_addr(uint32_t addr) {
   int ps = static_cast<int>((mmu_tc >> 20) & 0xFu);
-  if (bus_.cpu_040_plus() && (mmu_tc & 0x80000000u) == 0 && (mmu_tc & 0x00008000u) != 0) {
+  if (cached_cpu_040_plus_ && (mmu_tc & 0x80000000u) == 0 && (mmu_tc & 0x00008000u) != 0) {
     ps = (mmu_tc & 0x00004000u) ? 13 : 12;
   } else if (ps < 8) {
     ps = 12;
@@ -1835,7 +1873,7 @@ uint32_t M68k::mmu_translate(uint32_t addr, bool write, bool instr) {
     uint32_t mask = (tt >> 16) & 0xFFu;
     uint32_t top = (addr >> 24) & 0xFFu;
     if ((top & ~mask) != (base & ~mask)) return false;
-    if (!bus_.cpu_040_plus()) {
+    if (!cached_cpu_040_plus_) {
       if ((tt & 0x00000100u) == 0) {  // 68030 RWM=0 -> check R/W bit (bit 9: 1=read, 0=write)
         bool want_read = (tt & 0x00000200u) != 0;
         if (write == want_read) return false;
@@ -1844,7 +1882,7 @@ uint32_t M68k::mmu_translate(uint32_t addr, bool write, bool instr) {
     return true;
   };
   if (tt_match(mmu_tt0) || tt_match(mmu_tt1)) return addr;
-  if (bus_.cpu_040_plus()) {
+  if (cached_cpu_040_plus_) {
     if (instr && (tt_match(mmu_itt0) || tt_match(mmu_itt1))) return addr;
     if (!instr && (tt_match(mmu_dtt0) || tt_match(mmu_dtt1))) return addr;
   }
@@ -1860,7 +1898,7 @@ uint32_t M68k::mmu_translate(uint32_t addr, bool write, bool instr) {
   };
 
   // 4. Native 68040 / 68060 / 68080 3-level Page Table (when 16-bit TC bit 15 E=1 and bit 31=0)
-  if (bus_.cpu_040_plus() && (mmu_tc & 0x80000000u) == 0 && (mmu_tc & 0x00008000u) != 0) {
+  if (cached_cpu_040_plus_ && (mmu_tc & 0x80000000u) == 0 && (mmu_tc & 0x00008000u) != 0) {
     const bool is_8k = (mmu_tc & 0x00004000u) != 0;
     const int ps = is_8k ? 13 : 12;
     const uint32_t page_mask = (1u << ps) - 1u;
@@ -1909,7 +1947,8 @@ uint32_t M68k::mmu_translate(uint32_t addr, bool write, bool instr) {
       phys_write32(pg_desc_addr, pg_desc | want_bits);
     }
     uint32_t phys_base = pg_desc & ~page_mask;
-    mmu_atc_[idx] = AtcEntry{page_tag, phys_base, true, wp, s_only, true};
+    // After a read only, the first write goes through the tables again and sets M.
+    mmu_atc_[idx] = AtcEntry{page_tag, phys_base, true, wp, s_only, write || (pg_desc & 0x10u) != 0};
     return phys_base | (addr & page_mask);
   }
 
@@ -2153,6 +2192,7 @@ void M68k::exec_mmu(uint16_t op) {
       } else {
         mmu_tc = read_ea(mode, reg, 4);
         if (!fd) mmu_flush_atc();
+        refresh_cpu_cache();
       }
     } else if ((is_68851 && preg == 1) || preg == 2 || preg == 3) {  // DRP (68851) / SRP / CRP (64-bit)
       uint64_t* rp = (preg == 1) ? &mmu_drp : (preg == 2 ? &mmu_srp : &mmu_crp);
@@ -2300,11 +2340,8 @@ void M68k::movem(uint16_t op) {
       int r = 15 - i;
       addr -= static_cast<uint32_t>(size);
       uint32_t val = (r >= 8) ? a[r - 8] : d[r];
-      // On 68000, MOVEM ..., -(An) stores initial An; on 68020/68030 it stores initial - total_bytes.
-      if (r >= 8 && (r - 8) == reg) {
-        if (bus_.cpu_030()) val = initial - static_cast<uint32_t>(popcount16(list) * size);
-        else val = initial;
-      }
+      // MOVEM An,-(An): the 68000 stores An as it was, the 68020 and later less the operand size (M68000PRM).
+      if (r >= 8 && (r - 8) == reg) val = cached_cpu_030_ ? initial - static_cast<uint32_t>(size) : initial;
       if (size == 2) write16(addr, static_cast<uint16_t>(val));
       else write32(addr, val);
     }
@@ -2312,17 +2349,13 @@ void M68k::movem(uint16_t op) {
     if (reg == 7) sync_sp_from_a7();
   } else {
     uint32_t addr = (mode == 3) ? a[reg] : ea_compute(mode, reg, size, !to_reg);
-    bool touched_an = false;
     for (int i = 0; i < 16; ++i) {
       if ((list & (1u << i)) == 0) continue;
       if (to_reg) {
         uint32_t val = (size == 2) ? sext(read16(addr), 2) : read32(addr);
         addr += static_cast<uint32_t>(size);
         if (i < 8) d[i] = val;  // MOVEM.W mem->Dn sign-extends to full 32 bits (M68000UM)!
-        else {
-          a[i - 8] = val;
-          if (i - 8 == reg) touched_an = true;
-        }
+        else a[i - 8] = val;
       } else {
         uint32_t src = (i < 8) ? d[i] : a[i - 8];
         if (size == 2) write16(addr, static_cast<uint16_t>(src));
@@ -2330,9 +2363,7 @@ void M68k::movem(uint16_t op) {
         addr += static_cast<uint32_t>(size);
       }
     }
-    if (mode == 3 && !touched_an) {
-      a[reg] = addr;
-    }
+    if (mode == 3) a[reg] = addr;  // also when the list has An: the loaded value is lost
     if (reg == 7 || (to_reg && (list & 0x8000u))) sync_sp_from_a7();
     if (to_reg) cycles += 4;  // M68000UM Table 8-11: MOVEM mem->reg performs 1 trailing dummy read (4 cycles)
   }
@@ -2352,20 +2383,24 @@ void M68k::mul_div(uint16_t op, bool is_div, bool is_signed) {
       auto b16 = static_cast<int16_t>(s16);
       res = static_cast<uint32_t>(static_cast<int32_t>(a16) * static_cast<int32_t>(b16));
       // M68000UM Section 8.3: MULS = 38 + 2*m where m is 01/10 bit-pair transitions in (src << 1)
-      cycles += bus_.cpu_030() ? 16 : (34 + 2 * popcount16(static_cast<uint16_t>(s16 ^ (s16 << 1))));
+      cycles += cached_cpu_030_ ? 16 : (34 + 2 * popcount16(static_cast<uint16_t>(s16 ^ (s16 << 1))));
     } else {
       res = (d[dn_idx] & 0xffffu) * s16;
       // M68000UM Section 8.3: MULU = 38 + 2*popcount(src) (fetch already added 4 -> +34 + 2*pop)
-      cycles += bus_.cpu_030() ? 16 : (34 + 2 * popcount16(s16));
+      cycles += cached_cpu_030_ ? 16 : (34 + 2 * popcount16(s16));
     }
     d[dn_idx] = res;
     set_logic(res, 4);
     return;
   }
   if ((src & 0xffffu) == 0) {
+    if (!cached_cpu_010_plus_) sr &= ~(SR_N | SR_Z | SR_V | SR_C);
     group2(5, pc, 2, op_pc_);
     throw BusFault();
   }
+  const int time = cached_cpu_030_ ? 0
+                   : is_signed     ? divs_cycles_68000(static_cast<int32_t>(d[dn_idx]), static_cast<int16_t>(src))
+                                   : divu_cycles_68000(d[dn_idx], static_cast<uint16_t>(src));
   if (!is_signed) {
     uint32_t dividend = d[dn_idx];
     uint32_t divisor = src & 0xffffu;
@@ -2374,7 +2409,7 @@ void M68k::mul_div(uint16_t op, bool is_div, bool is_signed) {
     if (q > 0xffffu) {
       sr |= SR_V;
       sr &= ~SR_C;
-      cycles += bus_.cpu_030() ? 24 : 10;
+      cycles += cached_cpu_030_ ? 24 : time - 4;
       return;
     }
     d[dn_idx] = (r << 16) | (q & 0xffffu);
@@ -2386,7 +2421,7 @@ void M68k::mul_div(uint16_t op, bool is_div, bool is_signed) {
     if (divisor == -1 && d[dn_idx] == 0x80000000u) {
       sr |= SR_V;
       sr &= ~SR_C;
-      cycles += bus_.cpu_030() ? 24 : 12;
+      cycles += cached_cpu_030_ ? 24 : time - 4;
       return;
     }
     int32_t q = dividend / divisor;
@@ -2394,14 +2429,14 @@ void M68k::mul_div(uint16_t op, bool is_div, bool is_signed) {
     if (q > 32767 || q < -32768) {
       sr |= SR_V;
       sr &= ~SR_C;
-      cycles += bus_.cpu_030() ? 24 : 12;
+      cycles += cached_cpu_030_ ? 24 : time - 4;
       return;
     }
     d[dn_idx] = (static_cast<uint32_t>(r) << 16) | static_cast<uint16_t>(q);
     sr &= ~(SR_V | SR_C);
     set_nz(static_cast<uint32_t>(q) & 0xffffu, 2);
   }
-  cycles += bus_.cpu_030() ? 32 : 132;
+  cycles += cached_cpu_030_ ? 32 : time - 4;
 }
 
 void M68k::addsub_group(uint16_t op, bool is_sub) {
@@ -2482,8 +2517,12 @@ void M68k::addsub_group(uint16_t op, bool is_sub) {
 }
 
 void M68k::step() {
-  if (halted) return;
   refresh_cpu_cache();
+  step_same_model();
+}
+
+void M68k::step_same_model() {
+  if (halted) return;
   if (stopped) {
     cycles += 4;
     service_interrupt();
@@ -2551,12 +2590,12 @@ void M68k::exec(uint16_t op) {
       int reg = op & 7;
 
       // 68010/68EC030 additions in group 0: CMP2/CHK2, CAS/CAS2, MOVES
-      if (bus_.cpu_010_plus()) {
-        if (bus_.cpu_030() && (grp == 0x0 || grp == 0x2 || grp == 0x4) && size_code == 3) {
+      if (cached_cpu_010_plus_) {
+        if (cached_cpu_030_ && (grp == 0x0 || grp == 0x2 || grp == 0x4) && size_code == 3) {
           exec_cmp2_chk2(op);
           return;
         }
-        if (bus_.cpu_030() && (grp == 0xA || grp == 0xC || grp == 0xE) && size_code == 3) {
+        if (cached_cpu_030_ && (grp == 0xA || grp == 0xC || grp == 0xE) && size_code == 3) {
           exec_cas(op);
           return;
         }
@@ -2625,13 +2664,12 @@ void M68k::exec(uint16_t op) {
         if (size_code == 3) illegal(op_pc_ + 2);
         int size = size_from_opmode(size_code);
         if (grp == 0xC) {  // CMPI
-          if (mode == 1 || (mode == 7 && (reg == 4 || (!bus_.cpu_030() && reg >= 2)))) {
+          if (mode == 1 || (mode == 7 && (reg == 4 || (!cached_cpu_030_ && reg >= 2)))) {
             illegal(op_pc_ + 2);
           }
           uint32_t imm = read_imm(size);
           uint32_t dst = read_ea(mode, reg, size);
-          uint32_t res = 0;
-          apply_sub(dst, imm, 0, size, false, true, res);
+          compare(dst, imm, size);
           if (mode == 0 && size == 4) cycles += 2;  // CMPI.L #imm, Dn = 14 (4+8+2)
           return;
         }
@@ -2668,7 +2706,7 @@ void M68k::exec(uint16_t op) {
         int size = size_from_opmode((op >> 6) & 3);
         if (mode == 1 || (mode == 7 && reg >= 2)) illegal(op_pc_ + 2);
         uint32_t dst = 0;
-        if (sub == 0x2 && bus_.cpu_010_plus()) {
+        if (sub == 0x2 && cached_cpu_010_plus_) {
           // On 68010/68020/68030, CLR writes zero directly without reading the operand first!
           reuse_ea_ = false;
         } else {
@@ -2693,9 +2731,9 @@ void M68k::exec(uint16_t op) {
       }
 
       if ((op & 0xFFC0) == 0x40C0) {  // MOVE from SR
-        if (bus_.cpu_010_plus() && (sr & SR_S) == 0) privilege();  // Privileged on 68010/020/030/040/060!
+        if (cached_cpu_010_plus_ && (sr & SR_S) == 0) privilege();  // Privileged on 68010/020/030/040/060!
         if (mode == 1 || (mode == 7 && reg >= 2)) illegal(op_pc_ + 2);
-        if (!bus_.cpu_010_plus()) {
+        if (!cached_cpu_010_plus_) {
           // 68000 performs a dummy read before writing SR.
           if (mode >= 2) (void)read_ea(mode, reg, 2, true);
           else cycles += 2;
@@ -2704,7 +2742,7 @@ void M68k::exec(uint16_t op) {
         return;
       }
       if ((op & 0xFFC0) == 0x42C0) {  // MOVE from CCR (68010/68EC030)
-        if (!bus_.cpu_010_plus()) illegal(op_pc_ + 2);
+        if (!cached_cpu_010_plus_) illegal(op_pc_ + 2);
         if (mode == 1 || (mode == 7 && reg >= 2)) illegal(op_pc_ + 2);
         write_ea(mode, reg, 2, sr & 0x00FFu);
         if (mode == 0) cycles += 2;
@@ -2725,10 +2763,10 @@ void M68k::exec(uint16_t op) {
         cycles += 8;  // 12 + ea
         return;
       }
-      if ((op & 0xFFF8) == 0x4808 && bus_.cpu_030()) {  // LINK.L An, #<d32> (68020/68EC030)
+      if ((op & 0xFFF8) == 0x4808 && cached_cpu_030_) {  // LINK.L An, #<d32> (68020/68EC030)
         int32_t disp = static_cast<int32_t>(read_imm(4));
         uint32_t old = a[reg];
-        push32(old);
+        push32(reg == 7 ? old - 4 : old);
         a[reg] = a[7];
         a[7] = static_cast<uint32_t>(static_cast<int32_t>(a[7]) + disp);
         sync_sp_from_a7();
@@ -2743,7 +2781,6 @@ void M68k::exec(uint16_t op) {
         if (carry) sr |= SR_C | SR_X;
         else sr &= ~(SR_C | SR_X);
         if (res) sr &= ~SR_Z;
-        sr &= ~SR_V;
         if (res & 0x80) sr |= SR_N;
         else sr &= ~SR_N;
         write_ea(mode, reg, 1, res);
@@ -2776,7 +2813,7 @@ void M68k::exec(uint16_t op) {
         set_logic(v, 4);
         return;  // 4 cycles
       }
-      if ((op & 0xFFF8) == 0x49C0 && bus_.cpu_030()) {  // EXTB.L Dn (68020/68EC030)
+      if ((op & 0xFFF8) == 0x49C0 && cached_cpu_030_) {  // EXTB.L Dn (68020/68EC030)
         uint32_t v = sext(d[reg] & 0xffu, 1);
         d[reg] = v;
         set_logic(v, 4);
@@ -2800,17 +2837,17 @@ void M68k::exec(uint16_t op) {
         int size_code = (op >> 6) & 3;
         if (size_code == 3) illegal(op_pc_ + 2);
         int size = size_from_opmode(size_code);
-        if (mode == 1 && (size == 1 || !bus_.cpu_030())) illegal(op_pc_ + 2);
-        if (!bus_.cpu_030() && mode == 7 && reg >= 2) illegal(op_pc_ + 2);
+        if (mode == 1 && (size == 1 || !cached_cpu_030_)) illegal(op_pc_ + 2);
+        if (!cached_cpu_030_ && mode == 7 && reg >= 2) illegal(op_pc_ + 2);
         uint32_t v = read_ea(mode, reg, size);
         set_logic(v, size);
         return;  // 4 + ea
       }
-      if ((op & 0xFFC0) == 0x4C00 && bus_.cpu_030()) {  // MULU.L / MULS.L
+      if ((op & 0xFFC0) == 0x4C00 && cached_cpu_030_) {  // MULU.L / MULS.L
         exec_mul_long(op);
         return;
       }
-      if ((op & 0xFFC0) == 0x4C40 && bus_.cpu_030()) {  // DIVU.L / DIVS.L / DIVUL.L / DIVSL.L
+      if ((op & 0xFFC0) == 0x4C40 && cached_cpu_030_) {  // DIVU.L / DIVS.L / DIVUL.L / DIVSL.L
         exec_div_long(op);
         return;
       }
@@ -2821,7 +2858,7 @@ void M68k::exec(uint16_t op) {
       if ((op & 0xFFF8) == 0x4E50) {  // LINK.W
         auto disp = static_cast<int16_t>(fetch());
         uint32_t old = a[reg];
-        push32(old);
+        push32(reg == 7 ? old - 4 : old);
         a[reg] = a[7];
         a[7] = static_cast<uint32_t>(static_cast<int32_t>(a[7]) + disp);
         sync_sp_from_a7();
@@ -2865,7 +2902,7 @@ void M68k::exec(uint16_t op) {
         for (;;) {
           uint16_t neu = pop16();
           uint32_t npc = pop32();
-          if (bus_.cpu_010_plus()) {
+          if (cached_cpu_010_plus_) {
             uint16_t fmt_word = pop16();
             int fmt = (fmt_word >> 12) & 0xF;
             if (fmt == 0x0) {
@@ -2921,7 +2958,7 @@ void M68k::exec(uint16_t op) {
         restore_ext64();
         return;
       }
-      if (op == 0x4E74 && bus_.cpu_010_plus()) {  // RTD #<d16> (68010/020/030/040/060)
+      if (op == 0x4E74 && cached_cpu_010_plus_) {  // RTD #<d16> (68010/020/030/040/060)
         int16_t disp = static_cast<int16_t>(fetch());
         pc = pop32();
         a[7] = static_cast<uint32_t>(static_cast<int32_t>(a[7]) + disp);
@@ -2948,7 +2985,7 @@ void M68k::exec(uint16_t op) {
         return;
       }
       if (op == 0x4E7A || op == 0x4E7B) {  // MOVEC (68010/68EC030/68040/68060/68080)
-        if (!bus_.cpu_010_plus()) illegal(op_pc_ + 2);
+        if (!cached_cpu_010_plus_) illegal(op_pc_ + 2);
         if ((sr & SR_S) == 0) privilege();
         uint16_t ext = fetch();
         int rn = (ext >> 12) & 7;
@@ -2957,9 +2994,9 @@ void M68k::exec(uint16_t op) {
         bool to_rc = (op == 0x4E7B);
         sync_sp_from_a7();
         const bool is_010 = (bus_.cpu_model() == Bus::CpuModel::M68010);
-        const bool is_040p = bus_.cpu_040_plus();
-        const bool is_060p = bus_.cpu_060_plus();
-        const bool is_080 = bus_.cpu_080();
+        const bool is_040p = cached_cpu_040_plus_;
+        const bool is_060p = cached_cpu_060_plus_;
+        const bool is_080 = cached_cpu_080_;
         const bool has_paged_mmu = bus_.cpu_mmu();
         if (!to_rc) {
           uint32_t val = 0;
@@ -3039,7 +3076,7 @@ void M68k::exec(uint16_t op) {
       }
       if ((op & 0xFFC0) == 0x4E80) {  // JSR
         uint32_t dest = ea_control(mode, reg);
-        push32(pc);
+        if ((dest & 1) == 0 || cached_cpu_010_plus_) push32(pc);  // the 68000 faults first
         pc = dest;
         if (mode == 2) cycles += 4;
         else if (mode == 5 || (mode == 7 && (reg == 0 || reg == 2))) cycles += 2;
@@ -3059,16 +3096,21 @@ void M68k::exec(uint16_t op) {
         if (areg == 7) sync_sp_from_a7();
         return;  // Exact M68000UM Table 8-10!
       }
-      if ((op & 0xF1C0) == 0x4180 || (bus_.cpu_030() && (op & 0xF1C0) == 0x4100)) {  // CHK.W / CHK.L
+      if ((op & 0xF1C0) == 0x4180 || (cached_cpu_030_ && (op & 0xF1C0) == 0x4100)) {  // CHK.W / CHK.L
         int size = ((op & 0x0080) != 0) ? 2 : 4;
         if (mode == 1) illegal(op_pc_ + 2);
         int dnreg = (op >> 9) & 7;
         int32_t bound = static_cast<int32_t>(sext(read_ea(mode, reg, size), size));
         int32_t val = static_cast<int32_t>(sext(dn(dnreg, size), size));
-        sr &= ~(SR_N | SR_Z | SR_V | SR_C);
+        sr &= ~(SR_Z | SR_V | SR_C);
         if (val == 0) sr |= SR_Z;
         if (val < 0 || val > bound) {
-          if (val < 0) sr |= SR_N;
+          if (val < 0) {
+            sr |= SR_N;
+            if (!cached_cpu_010_plus_ && val <= bound) cycles += 2;
+          } else {
+            sr &= ~SR_N;
+          }
           group2(6, pc, 2, op_pc_);
           throw BusFault();
         }
@@ -3104,7 +3146,7 @@ void M68k::exec(uint16_t op) {
           }
           return;
         }
-        if (bus_.cpu_030() && mode == 7 && (reg == 2 || reg == 3 || reg == 4)) {  // TRAPcc
+        if (cached_cpu_030_ && mode == 7 && (reg == 2 || reg == 3 || reg == 4)) {  // TRAPcc
           if (reg == 2) fetch();
           else if (reg == 3) read_imm(4);
           if (condition(cc)) {
@@ -3153,7 +3195,7 @@ void M68k::exec(uint16_t op) {
       if (cc == 1) {  // BSR
         uint32_t next = pc;
         if (disp == 0) next = pc + 2;
-        else if (disp == 0xFF && bus_.cpu_030()) next = pc + 4;
+        else if (disp == 0xFF && cached_cpu_030_) next = pc + 4;
         push32(next);
         branch(disp);  // 4(op) + 8(push32) + 6 = 18 (.B), 4+8+4+2 = 18 (.W)
         return;
@@ -3162,7 +3204,7 @@ void M68k::exec(uint16_t op) {
         branch(disp);
       } else {
         if (disp == 0) fetch();
-        else if (disp == 0xFF && bus_.cpu_030()) read_imm(4);
+        else if (disp == 0xFF && cached_cpu_030_) read_imm(4);
         cycles += 4;  // Bcc not taken: 4+4 = 8 (.B), 4+4+4 = 12 (.W)
       }
       return;
@@ -3172,7 +3214,7 @@ void M68k::exec(uint16_t op) {
       if (op & 0x0100) illegal(op_pc_ + 2);
       int reg = (op >> 9) & 7;
       uint32_t val = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(op & 0xff)));
-      if (bus_.cpu_080() && (rex_prefix_ & 0x0008u) != 0) {
+      if (cached_cpu_080_ && (rex_prefix_ & 0x0008u) != 0) {
         d_high[reg] = val;
       } else {
         d[reg] = val;
@@ -3193,7 +3235,7 @@ void M68k::exec(uint16_t op) {
         return;
       }
       // 68EC030 PACK / UNPK in 0x8xxx group (opmode 5 = PACK, opmode 6 = UNPK, mode 0 or 1)
-      if (is_or && bus_.cpu_030() && (mode == 0 || mode == 1) && (opmode == 5 || opmode == 6)) {
+      if (is_or && cached_cpu_030_ && (mode == 0 || mode == 1) && (opmode == 5 || opmode == 6)) {
         uint16_t adj = fetch();
         bool mem = (mode == 1);
         if (opmode == 5) {  // PACK
@@ -3266,7 +3308,6 @@ void M68k::exec(uint16_t op) {
         if (res) sr &= ~SR_Z;
         if (res & 0x80) sr |= SR_N;
         else sr &= ~SR_N;
-        sr &= ~SR_V;
         if (!mem) set_dn(reg, 1, res);
         else write8(ad, res);
         cycles += 2;  // ABCD/SBCD reg = 6 (4+2), mem = 18 (4+4+4+4+2)
@@ -3324,8 +3365,7 @@ void M68k::exec(uint16_t op) {
         int size = (opmode == 3) ? 2 : 4;
         uint32_t src = read_ea(mode, ereg, size);
         if (size == 2) src = sext(src, 2);
-        uint32_t res = 0;
-        apply_sub(a[reg], src, 0, 4, false, true, res);
+        compare(a[reg], src, 4);
         cycles += 2;  // CMPA = 6 + ea
         return;
       }
@@ -3339,8 +3379,7 @@ void M68k::exec(uint16_t op) {
         if (reg == 7) sync_sp_from_a7();
         uint32_t src = (size == 1) ? read8(asrc) : (size == 2 ? read16(asrc) : read32(asrc));
         uint32_t dst = (size == 1) ? read8(adst) : (size == 2 ? read16(adst) : read32(adst));
-        uint32_t res = 0;
-        apply_sub(dst, src, 0, size, false, true, res);
+        compare(dst, src, size);
         return;  // 4+4+4 = 12 (.B/.W), 4+8+8 = 20 (.L)
       }
       if (opmode >= 4) {  // EOR Dn, <ea>
@@ -3356,8 +3395,7 @@ void M68k::exec(uint16_t op) {
       // CMP <ea>, Dn
       if (mode == 1 && size == 1) illegal(op_pc_ + 2);
       uint32_t src = read_ea(mode, ereg, size);
-      uint32_t res = 0;
-      apply_sub(dn(reg, size), src, 0, size, false, true, res);
+      compare(dn(reg, size), src, size);
       if (size == 4) cycles += 2;  // CMP.L = 6 + ea
       return;
     }
@@ -3367,7 +3405,7 @@ void M68k::exec(uint16_t op) {
       int reg = op & 7;
       if (((op >> 6) & 3) == 3) {
         if (op & 0x0800) {
-          if (!bus_.cpu_030()) illegal(op_pc_ + 2);
+          if (!cached_cpu_030_) illegal(op_pc_ + 2);
           exec_bitfield(op);
           return;
         }
@@ -3390,7 +3428,7 @@ void M68k::exec(uint16_t op) {
       uint32_t v = dn(reg, size);
       do_shift(kind, dir, size, v, count);
       set_dn(reg, size, v);
-      if (bus_.cpu_030()) {
+      if (cached_cpu_030_) {
         cycles += 2;  // 68EC030 hardware barrel shifter
       } else {
         cycles += ((size == 4) ? 4 : 2) + 2 * count;  // M68000UM Table 8-7: 6+2n (.B/.W), 8+2n (.L)
@@ -3413,7 +3451,7 @@ void M68k::exec(uint16_t op) {
       int cpid = (op >> 9) & 7;
       if (cpid == 0) {
         exec_mmu(op);
-      } else if (cpid == 2 && bus_.cpu_040_plus()) {
+      } else if (cpid == 2 && cached_cpu_040_plus_) {
         if ((sr & SR_S) == 0) privilege();
         if ((op & 0xFF00u) == 0xF400u) {
           // 68040/68060/68080 CINV / CPUSH cache maintenance
@@ -3436,7 +3474,7 @@ void M68k::exec(uint16_t op) {
             mmu_mmusr = test_write ? 0x0005u : 0x0000u;
           }
           cycles += 6;
-        } else if ((op & 0xFFB8u) == 0xF588u && bus_.cpu_060_plus() && bus_.cpu_mmu()) {
+        } else if ((op & 0xFFB8u) == 0xF588u && cached_cpu_060_plus_ && bus_.cpu_mmu()) {
           // 68060 / 68080 PLPAR (An) / PLPAW (An)
           int r = op & 7;
           bool wr = (op & 0x0040u) == 0;
@@ -3446,7 +3484,7 @@ void M68k::exec(uint16_t op) {
         } else {
           illegal(op_pc_ + 2);
         }
-      } else if (cpid == 3 && bus_.cpu_040_plus()) {
+      } else if (cpid == 3 && cached_cpu_040_plus_) {
         // 68040/68060/68080 MOVE16 (16-byte aligned burst transfer)
         int r_src = op & 7;
         uint32_t src_addr = a[r_src] & ~0xFu;
@@ -3465,7 +3503,7 @@ void M68k::exec(uint16_t op) {
         }
         for (uint32_t off = 0; off < 16; off += 4) write32(dst_addr + off, read32(src_addr + off));
         cycles += 8;
-      } else if (cpid == 4 && op == 0xF800u && bus_.cpu_060_plus()) {
+      } else if (cpid == 4 && op == 0xF800u && cached_cpu_060_plus_) {
         // 68060 / 68080 LPSTOP #<imm> ($F800 $01C0 <imm16>)
         uint16_t ext = fetch();
         if (ext != 0x01C0u) illegal(op_pc_ + 2);
@@ -3474,7 +3512,7 @@ void M68k::exec(uint16_t op) {
         write_sr(neu);
         stopped = true;
         cycles += 8;
-      } else if (cpid == 7 && bus_.cpu_080()) {
+      } else if (cpid == 7 && cached_cpu_080_) {
         // Apollo 68080 (Viper) AMMX 64-bit SIMD instructions ($FE00..$FEFF)
         exec_ammx(op);
       } else {

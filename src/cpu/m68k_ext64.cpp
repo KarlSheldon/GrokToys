@@ -14,7 +14,7 @@ namespace {
 
 constexpr uint64_t kTop = uint64_t{1} << 63;
 constexpr uint64_t k4GB = uint64_t{1} << 32;
-constexpr uint64_t kFeatures = 0x00007E02;  // version 2 (bits 0-7); bit 8+n: page n exists
+constexpr uint64_t kFeatures = 0x0000FE03;  // version 3 (bits 0-7); bit 8+n: page n exists
 constexpr uint32_t kCopyPiece = 512;        // quadwords between two looks at the interrupts
 constexpr size_t kMaxSaved = 4096;
 
@@ -82,11 +82,11 @@ uint64_t M68k::source_64(int mode, int reg) {
 uint8_t* M68k::memory_64(uint64_t addr, uint64_t bytes, bool write) {
   if (uint8_t* p = bus_.fast64_ptr(addr, bytes)) return p;
   if (addr < k4GB && bytes <= k4GB - addr) return nullptr;
-  bus_error(static_cast<uint32_t>(addr), write, false);
-  throw BusFault();
+  fault_64(addr, write, 0x20);
 }
 
 uint64_t M68k::load_64(uint64_t addr, uint32_t size) {
+  if (mmu64_on() && addr >= k4GB) return load_translated_64(addr, size);
   if (const uint8_t* p = memory_64(addr, size, false)) {
     cycles += 4;
     return load_be(p, size);
@@ -100,6 +100,7 @@ uint64_t M68k::load_64(uint64_t addr, uint32_t size) {
 }
 
 void M68k::store_64(uint64_t addr, uint32_t size, uint64_t v) {
+  if (mmu64_on() && addr >= k4GB) return store_translated_64(addr, size, v);
   if (uint8_t* p = memory_64(addr, size, true)) {
     cycles += 4;
     store_be(p, size, v);
@@ -119,7 +120,8 @@ void M68k::store_64(uint64_t addr, uint32_t size, uint64_t v) {
 }
 
 // COPY64 works in pieces, and an interrupt between them finds the instruction unfinished,
-// with both pointers moved on and the count as it was. It then goes on after the RTE.
+// with both pointers moved on and the count as it was. It then goes on after the RTE. With
+// the 64-bit MMU on, a piece also ends with a page, and so an access error finds it there too.
 void M68k::copy_64(int dn, int reg) {
   const int to = (reg + 1) & 7;
   if (dn == reg || dn == to) illegal_64();
@@ -127,9 +129,20 @@ void M68k::copy_64(int dn, int reg) {
   const uint64_t left = d[dn] - copied_;
   uint64_t src = d64(reg), dst = d64(to);
   if (left != 0) {
-    const uint8_t* from = memory_64(src, left * 8, false);
-    uint8_t* into = memory_64(dst, left * 8, true);
-    const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(left, kCopyPiece));
+    const uint8_t* from = nullptr;
+    uint8_t* into = nullptr;
+    uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(left, kCopyPiece));
+    if (mmu64_on()) {
+      const bool sup = (sr & SR_S) != 0;
+      const auto page = [&](uint64_t addr) { return static_cast<uint32_t>(4096 - (addr & 4095)) / 8; };
+      n = std::max(1u, std::min({n, page(src), page(dst)}));
+      const bool whole = page(src) != 0 && page(dst) != 0;  // else one quadword across two pages
+      if (src >= k4GB && whole) from = bus_.fast64_ptr(translate_64(src, false, sup), uint64_t{n} * 8);
+      if (dst >= k4GB && whole) into = bus_.fast64_ptr(translate_64(dst, true, sup), uint64_t{n} * 8);
+    } else {
+      from = memory_64(src, left * 8, false);
+      into = memory_64(dst, left * 8, true);
+    }
     if (from && into && (from + n * 8 <= into || into + n * 8 <= from)) {
       std::memcpy(into, from, size_t{n} * 8);
       cycles += n * 2;
@@ -399,7 +412,7 @@ void M68k::exec_64() {
       cycles += 2;
       return;
 
-    default: illegal_64();
+    default: exec_mmu64(ext); return;
   }
 }
 
@@ -438,6 +451,7 @@ void M68k::reset_ext64() {
   std::fill(std::begin(d_hi), std::end(d_hi), 0u);
   ext64_saved_.clear();
   copied_ = 0;
+  mmu64_ = Mmu64{};
 }
 
 }  // namespace a500

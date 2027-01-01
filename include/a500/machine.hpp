@@ -1,5 +1,6 @@
 #pragma once
 
+#include "a500/disk_file.hpp"
 #include "a500/a3000_hw.hpp"
 #include "a500/aaa.hpp"
 #include "a500/aaa_disk_patch.hpp"
@@ -261,7 +262,7 @@ struct Config {
   // Optional explicit CPU / FPU / MMU architecture overrides (0 = Auto from model/expansion):
   // cpu_override: 0=Auto, 1=68000, 2=68EC000, 3=68010, 4=68EC020, 5=68020, 6=68EC030, 7=68030,
   //               8=68EC040, 9=68LC040, 10=68040, 11=68EC060, 12=68LC060, 13=68060, 14=68080 (Viper)
-  int cpu_override = 0;
+  int cpu_override = 0;  // 13 with cpu64 is the 68060-64
   // fpu_override: 0=Auto, 1=None, 2=68881, 3=68882, 4=Internal (68040/68060/68080)
   int fpu_override = 0;
   // mmu_override: 0=Auto, 1=None, 2=68451, 3=68851 (68551), 4=68461, 5=Internal (68030/68040/68060/68080)
@@ -275,6 +276,7 @@ struct Config {
   std::string df3;
   bool df0_enabled = true;
   bool df1_enabled = true;
+  bool no_work_disk = false;  // do not put disks/work.hdf where there is no HD1
   bool df0_protect = false;
   bool df1_protect = false;
   bool df2_protect = false;
@@ -336,6 +338,13 @@ struct Config {
   int buster_model = 0;
 };
 
+// The processors of the CPU menu, each with its MMU and FPU.
+enum class CpuChoice { M68030_68881, M68030_68882, M68040, M68060, M68060_64, Other };
+constexpr int kCpuChoices = static_cast<int>(CpuChoice::Other);
+CpuChoice cpu_choice(const Config& cfg);  // Other: a combination that the menu does not have
+void choose_cpu(Config& cfg, CpuChoice choice);
+const char* cpu_choice_name(CpuChoice choice);
+
 // Amiga 500 OCS, PAL. 512 KB chip RAM, optional trapdoor slow RAM, and an
 // emulated GVP Impact A500-HD8+ on the side expansion port.
 class Machine : public Bus {
@@ -356,11 +365,25 @@ class Machine : public Bus {
   size_t z3_32_size() const;  // how much of it the 32-bit bus sees
   uint8_t* z3_ptr(uint32_t addr, size_t bytes);
   uint8_t* high_chip_ptr(uint32_t addr, size_t bytes);
+  // 32-bit Fast RAM of the A3000 and A4000, which ends at $08000000
+  uint8_t* motherboard_ram(uint32_t addr, uint32_t bytes) {
+    const size_t from_end = size_t{0x08000000u} - addr;  // huge for an address above
+    if (from_end > a3000_ram_.size() || from_end < bytes || cfg_.walker || cpu_24bit_bus()) return nullptr;
+    return a3000_ram_.data() + (a3000_ram_.size() - from_end);
+  }
   void unmap_large_ram();
   uint8_t z3_piece_[128]{};  // by 16 MB area: number of the piece of z3_ram_ there, from 1
   uint32_t z3_pieces_ = 0;
   bool high_chip_managed_ = false;
-  CpuModel cpu_model() const override {
+  CpuModel cpu_model() const override { return models_known_ ? cpu_model_now_ : find_cpu_model(); }
+  MmuModel mmu_model() const override { return models_known_ ? mmu_model_now_ : find_mmu_model(); }
+  bool cpu_24bit_bus() const override { return models_known_ ? bus_24bit_now_ : Bus::cpu_24bit_bus(); }
+  // The answers while run_cycles runs; the configuration cannot change there.
+  bool models_known_ = false;
+  bool bus_24bit_now_ = false;
+  CpuModel cpu_model_now_ = CpuModel::M68000;
+  MmuModel mmu_model_now_ = MmuModel::None;
+  CpuModel find_cpu_model() const {
     switch (cfg_.cpu_override) {
       case 1:  return CpuModel::M68000;
       case 2:  return CpuModel::M68EC000;
@@ -490,7 +513,7 @@ class Machine : public Bus {
     }
     return FpuModel::M68882;
   }
-  MmuModel mmu_model() const override {
+  MmuModel find_mmu_model() const {
     switch (cfg_.mmu_override) {
       case 1: return MmuModel::None;
       case 2: return MmuModel::M68451;
@@ -687,14 +710,19 @@ class Machine : public Bus {
   Pcmcia& pcmcia() { return pcmcia_; }
   const Pcmcia& pcmcia() const { return pcmcia_; }
   bool save_pcmcia_flash() { return pcmcia_.save_flash(); }
+  // The A4000's A4091 has the CD-ROM drive as SCSI unit 2.
+  bool cdrom_on_a4091() const { return cfg_.a4000 != 0 && a2090_.enabled() && a2090_.is_a4091(); }
+  bool cdrom_controller() const { return gvp_.controller_present() || cdrom_on_a4091(); }
   bool gvp_cdrom_ready() const {
     return cdrom_supported() &&
-           (cfg_.cd32 ? cfg_.cdrom_enabled : (gvp_.controller_present() && gvp_.cdrom_drive_present()));
+           (cfg_.cd32 ? cfg_.cdrom_enabled : (cdrom_controller() && gvp_.cdrom_drive_present()));
   }
   int max_hd_units() const;
   bool hd_present(int slot) const;
   bool hd_led(int slot) const;
-  uint32_t hd_bytes(int slot) const;
+  uint64_t hd_bytes(int slot) const;
+  // The HD lamps of the AAA machine also show the disks of its A4091.
+  bool hd_on_a4091(int slot) const { return cfg_.aaa && a2090_.enabled() && gvp_.target_attached(slot); }
   bool cdrom_enabled() const { return cfg_.cdrom_enabled; }
   void set_cdrom_enabled(bool en);
   bool insert_cdrom(const std::string& path);
@@ -1084,7 +1112,7 @@ class Machine : public Bus {
   std::string open_hd_image_noted(const std::string& path);
   uint8_t rtc_read(uint32_t addr) const;
   void rtc_write(uint32_t addr, uint8_t value);
-  void attach_ide(int slot, std::vector<uint8_t> image, bool ro, const std::string& path = "");
+  bool attach_ide(int slot, const std::string& path, bool ro);
   void reset_ide();
   bool gayle_irq() const {
     return ide_active() &&
@@ -1143,6 +1171,12 @@ class Machine : public Bus {
   uint32_t akiko_cd_count_ = 0;
   uint16_t akiko_cd_cmd_ = 0;
   uint32_t akiko_cfg_ = 0;
+  // The driver of the A4091 polls its CD-ROM drive every three seconds and only notices a disc
+  // after an empty drive, so a swapped disc goes in with a delay.
+  static constexpr int kCdSwapFrames = 220;
+  void run_cdrom_swap();
+  CdRomImage cdrom_next_;
+  int cdrom_empty_frames_ = kCdSwapFrames;
   bool akiko_disc_changed_ = false;
   bool akiko_audio_playing_ = false;
   int akiko_cd_led_frames_ = 0;
@@ -1161,7 +1195,8 @@ class Machine : public Bus {
   int akiko_c2p_widx_ = 0;
   int akiko_c2p_ridx_ = 0;
   struct IdeDrive {
-    std::vector<uint8_t> data;
+    std::unique_ptr<DiskFile> disk;
+    uint64_t bytes() const { return disk ? disk->size() : 0; }
     std::string path;
     bool ro = false;
     bool active = false;

@@ -26,6 +26,10 @@ struct FfsError : std::runtime_error {
 std::vector<std::string> format_blank_partitions(const std::string& path, std::array<uint32_t, 3> date,
                                                  size_t first = 1);
 
+// Why AmigaOS cannot start from the first partition of this disk image, or nothing. Only a
+// volume that AmigaOS would have to validate is looked through, and only FFS volumes.
+std::string boot_volume_damage(const std::string& path);
+
 class FfsVolume {
  public:
   struct Entry {
@@ -58,6 +62,8 @@ class FfsVolume {
   void replace_file(const Entry& file, const std::vector<uint8_t>& data, std::array<uint32_t, 3> date);
 
   bool bitmap_valid();
+  // Go through all directories and file headers, as AmigaOS does to validate the volume.
+  void check();
   // Write new blocks first, then the bitmap, then the directories that refer to
   // them: an interruption can only leave unused blocks behind.
   void commit();

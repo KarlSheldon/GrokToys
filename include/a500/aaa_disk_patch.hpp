@@ -22,6 +22,9 @@ struct AaaDiskReport {
 // touch files that are byte for byte the expected ones.
 AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path);
 
+// Whether the boot disk has LIBS:workbench.library, which a Kickstart without it needs.
+bool disk_has_workbench_library(const std::string& hdf_path);
+
 // Formats the other partitions of a Workbench disk that have never been used. Returns a message, or nothing.
 std::string format_new_workbench_partitions(const std::string& hdf_path);
 

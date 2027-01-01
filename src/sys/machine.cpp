@@ -6,6 +6,7 @@
 #include "a500/disk_image.hpp"
 #include "a500/fallback_rom.hpp"
 #include "a500/gzip.hpp"
+#include "a500/disk_file.hpp"
 #include "a500/hdz_image.hpp"
 #include "a500/video_out.hpp"
 
@@ -65,6 +66,30 @@ void LargeRamBuffer::assign(size_t bytes, uint8_t fill) {
   std::memset(ptr_, fill, bytes);
   size_ = bytes;
   vm_owned_ = false;
+}
+
+CpuChoice cpu_choice(const Config& cfg) {
+  if (cfg.mmu_override != 0 && cfg.mmu_override != 5) return CpuChoice::Other;
+  if (cfg.cpu_override == 7 && cfg.fpu_override == 2) return CpuChoice::M68030_68881;
+  if (cfg.cpu_override == 7 && (cfg.fpu_override == 3 || (cfg.fpu_override == 0 && cfg.a4000 != 0))) return CpuChoice::M68030_68882;
+  if (cfg.fpu_override != 0 && cfg.fpu_override != 4) return CpuChoice::Other;
+  if (cfg.cpu_override == 10) return CpuChoice::M68040;
+  if (cfg.cpu_override == 13) return cfg.cpu64 ? CpuChoice::M68060_64 : CpuChoice::M68060;
+  return CpuChoice::Other;
+}
+
+void choose_cpu(Config& cfg, CpuChoice choice) {
+  if (choice == CpuChoice::Other) return;
+  const bool is_030 = choice == CpuChoice::M68030_68881 || choice == CpuChoice::M68030_68882;
+  cfg.cpu_override = is_030 ? 7 : choice == CpuChoice::M68040 ? 10 : 13;
+  cfg.fpu_override = choice == CpuChoice::M68030_68881 ? 2 : is_030 ? 3 : 0;
+  cfg.mmu_override = 0;
+  cfg.cpu64 = choice == CpuChoice::M68060_64;
+}
+
+const char* cpu_choice_name(CpuChoice choice) {
+  static constexpr const char* names[] = {"68030 + 68881", "68030 + 68882", "68040", "68060", "68060-64", "other CPU"};
+  return names[static_cast<int>(choice)];
 }
 
 size_t Machine::z3_32_size() const {
@@ -164,15 +189,9 @@ uint8_t rom_at(const std::vector<uint8_t>& rom, uint32_t off) {
 
 void attach_gvp_hdf(Gvp& gvp, int slot, const std::string& path, bool ro) {
   if (path.empty()) return;
-  std::error_code ec;
-  auto sz = std::filesystem::file_size(path, ec);
-  std::ifstream in(path, std::ios::binary);
-  const bool cut_off = !ec && rdb_disk_bytes(in) > sz;  // only a file can grow
-  in.close();
-  if (!ec && (sz > 64ull * 1024 * 1024 || cut_off || is_unpacked_hd_image(path))) {
-    if (gvp.attach_target_file(slot, path, ro)) return;
-  }
-  gvp.attach_target(slot, Machine::load_file(path), ro);
+  // The disk stays in its file, whatever its size, and everything written goes there.
+  if (gvp.attach_target_file(slot, path, ro) || gvp.attach_target_file(slot, path, true)) return;
+  gvp.attach_target(slot, {}, ro);
 }
 }  // namespace
 
@@ -354,8 +373,7 @@ Machine::Machine(Config cfg)
   }
   if (cfg_.aaa) {
     cfg_.a4000 = cfg_.a4000 ? cfg_.a4000 : 2;
-    cfg_.cpu64 = true;
-    if (cfg_.cpu_override == 0) cfg_.cpu_override = 13;
+    if (cfg_.cpu_override == 0) choose_cpu(cfg_, CpuChoice::M68060_64);
     cfg_.z3_ram_mb = cfg_.aaa_fast_mb > 0 ? cfg_.aaa_fast_mb : 4096;
     if (cfg_.commodore_scsi_ctrl == 0 && !cfg_.a2090 && cfg_.scsi_card == 0) {
       if (cfg_.scsi_hd0.empty() && cfg_.scsi_hd1.empty() && cfg_.hdf.empty()) {
@@ -1131,7 +1149,7 @@ Machine::Machine(Config cfg)
     if (!message.empty()) note("AAA: " + message + "\n");
   }
   // Automount the 80 MB FFS-formatted work.hdf (mounted as WORK:) on HD1 for all HD models when HD1 is empty.
-  if (!cfg_.cd32 && !cfg_.cdtv && cfg_.hd1.empty() && cfg_.scsi_hd1.empty()) {
+  if (!cfg_.no_work_disk && !cfg_.cd32 && !cfg_.cdtv && cfg_.hd1.empty() && cfg_.scsi_hd1.empty()) {
     const std::string& boot_hd = !cfg_.hdf.empty() ? cfg_.hdf : cfg_.scsi_hd0;
     if (!boot_hd.empty()) {
       std::error_code ec;
@@ -1185,6 +1203,7 @@ Machine::Machine(Config cfg)
                                      const uint8_t* dout, size_t dlen, std::vector<uint8_t>& din) -> uint8_t {
       if ((target == 0 || target == 1) && gvp_.target_attached(target))
         return gvp_.exec_target_cdb(target, cdb, cdb_len, dout, dlen, din);
+      if (target == 2 && cdrom_on_a4091() && gvp_.cdrom_drive_present()) return gvp_.exec_cdrom_cdb(cdb, cdb_len, din);
       if (target == 2 && mo_drive_.enabled()) return mo_drive_.exec_cdb(cdb, cdb_len, dout, dlen, din);
       if (target == 4 && a3000_scsi_.tape().attached()) return a3000_scsi_.tape().exec_cdb(cdb, cdb_len, dout, dlen, din);
       return 0xFF;
@@ -1260,8 +1279,8 @@ Machine::Machine(Config cfg)
       attach_gvp_hdf(gvp_, 0, cfg_.scsi_hd0, cfg_.scsi_hd0_ro);
     }
     if (misc_proc_.has_ide() || misc_exp_.enables_ide()) {
-      if (!cfg_.hdf.empty()) attach_ide(0, load_file(cfg_.hdf), cfg_.hd0_ro, cfg_.hdf);
-      if (!cfg_.hd1.empty()) attach_ide(1, load_file(cfg_.hd1), cfg_.hd1_ro, cfg_.hd1);
+      if (!cfg_.hdf.empty()) attach_ide(0, cfg_.hdf, cfg_.hd0_ro);
+      if (!cfg_.hd1.empty()) attach_ide(1, cfg_.hd1, cfg_.hd1_ro);
     }
   } else if (cfg_.a4000 != 0) {
     // Amiga 4000 range: internal IDE controller ($DD2020) for HD0/HD1 + Fat Gary / Ramsey ($DE0000).
@@ -1280,8 +1299,8 @@ Machine::Machine(Config cfg)
       if (!cfg_.scsi_hd1.empty()) attach_gvp_hdf(gvp_, 1, cfg_.scsi_hd1, cfg_.scsi_hd1_ro);
     }
     a3000_scsi_.reset(true);
-    if (!cfg_.hdf.empty()) attach_ide(0, load_file(cfg_.hdf), cfg_.hd0_ro, cfg_.hdf);
-    if (!cfg_.hd1.empty()) attach_ide(1, load_file(cfg_.hd1), cfg_.hd1_ro, cfg_.hd1);
+    if (!cfg_.hdf.empty()) attach_ide(0, cfg_.hdf, cfg_.hd0_ro);
+    if (!cfg_.hd1.empty()) attach_ide(1, cfg_.hd1, cfg_.hd1_ro);
   } else if (gayle_active()) {
     // On Amiga 600 and Amiga 1200, HD0 and HD1 use the shared internal Gayle IDE controller ($DA0000).
     // If an A1200 SCSI accelerator (Blizzard PPC, Blizzard SCSI Kit IV, CSA Twelve Gauge, Apollo SCSI, etc.)
@@ -1297,8 +1316,8 @@ Machine::Machine(Config cfg)
       if (!cfg_.scsi_hd0.empty()) attach_gvp_hdf(gvp_, 0, cfg_.scsi_hd0, cfg_.scsi_hd0_ro);
       if (!cfg_.scsi_hd1.empty()) attach_gvp_hdf(gvp_, 1, cfg_.scsi_hd1, cfg_.scsi_hd1_ro);
     }
-    if (!cfg_.hdf.empty()) attach_ide(0, load_file(cfg_.hdf), cfg_.hd0_ro, cfg_.hdf);
-    if (!cfg_.hd1.empty()) attach_ide(1, load_file(cfg_.hd1), cfg_.hd1_ro, cfg_.hd1);
+    if (!cfg_.hdf.empty()) attach_ide(0, cfg_.hdf, cfg_.hd0_ro);
+    if (!cfg_.hd1.empty()) attach_ide(1, cfg_.hd1, cfg_.hd1_ro);
   } else {
     const bool scsi_hdd_ctrl = scsi_exp_.enabled() && !scsi_exp_.is_pure_floppy_adapter();
     bool gvp_on = (cfg_.side != 2) || want_a2090 || scsi_hdd_ctrl || misc_proc_.is_pistorm();
@@ -1316,11 +1335,11 @@ Machine::Machine(Config cfg)
       attach_gvp_hdf(gvp_, 1, s1, r1);
     }
     if (misc_proc_.has_ide() || misc_exp_.enables_ide()) {
-      if (!cfg_.hdf.empty()) attach_ide(0, load_file(cfg_.hdf), cfg_.hd0_ro, cfg_.hdf);
-      if (!cfg_.hd1.empty()) attach_ide(1, load_file(cfg_.hd1), cfg_.hd1_ro, cfg_.hd1);
+      if (!cfg_.hdf.empty()) attach_ide(0, cfg_.hdf, cfg_.hd0_ro);
+      if (!cfg_.hd1.empty()) attach_ide(1, cfg_.hd1, cfg_.hd1_ro);
     }
   }
-  if (cdrom_supported() && (gvp_.enabled() || cfg_.cd32) && (cfg_.cdrom_enabled || !cfg_.cdrom.empty())) {
+  if (cdrom_supported() && (gvp_.enabled() || cfg_.cd32 || cdrom_on_a4091()) && (cfg_.cdrom_enabled || !cfg_.cdrom.empty())) {
     gvp_.set_cdrom_drive_present(true);
     if (!cfg_.cdrom.empty()) {
       CdRomImage cd;
@@ -1929,6 +1948,7 @@ void Machine::open_hd_images() {
   for (std::string* path : {&cfg_.hdf, &cfg_.hd1, &cfg_.scsi_hd0, &cfg_.scsi_hd1}) {
     *path = open_hd_image_noted(*path);
   }
+  settle_hard_disks(cfg_);
 }
 
 std::string Machine::open_hd_image_noted(const std::string& path) {
@@ -2157,8 +2177,8 @@ void Machine::external_reset() {
   superio_fdc_[4] = 0x80u;      // 82077AA MSR: RQM=1
   install_boot_rom();
   if (ide_active()) {
-    if (ide_[0].data.empty() && !cfg_.hdf.empty()) attach_ide(0, load_file(cfg_.hdf), cfg_.hd0_ro, cfg_.hdf);
-    if (ide_[1].data.empty() && !cfg_.hd1.empty()) attach_ide(1, load_file(cfg_.hd1), cfg_.hd1_ro, cfg_.hd1);
+    if (!ide_[0].disk && !cfg_.hdf.empty()) attach_ide(0, cfg_.hdf, cfg_.hd0_ro);
+    if (!ide_[1].disk && !cfg_.hd1.empty()) attach_ide(1, cfg_.hd1, cfg_.hd1_ro);
     reset_ide();
     if (gvp_.enabled()) {
       if (!gvp_.target_attached(0) && !cfg_.scsi_hd0.empty()) attach_gvp_hdf(gvp_, 0, cfg_.scsi_hd0, cfg_.scsi_hd0_ro);
@@ -2619,45 +2639,26 @@ void Machine::rtc_write(uint32_t addr, uint8_t value) {
   }
 }
 
-void Machine::attach_ide(int slot, std::vector<uint8_t> image, bool ro, const std::string& path) {
-  if (slot < 0 || slot > 1) return;
+bool Machine::attach_ide(int slot, const std::string& path, bool ro) {
+  if (slot < 0 || slot > 1) return false;
   IdeDrive& d = ide_[slot];
-  d.data = std::move(image);
+  d.disk.reset();  // before the same file is opened again
+  d.disk = DiskFile::open(path, ro);
   d.path = path;
   d.ro = ro;
-  uint32_t sectors = static_cast<uint32_t>(d.data.size() / 512);
+  const uint32_t sectors = static_cast<uint32_t>(std::min<uint64_t>(d.bytes() / 512, 0xFFFFFFFFu));
   if (sectors == 0) {
+    d.disk.reset();
     d.cyls = 0;
     d.status = 0x00;
-    return;
+    return false;
   }
-  if (d.data.size() >= 256 && d.data[0] == 'R' && d.data[1] == 'D' && d.data[2] == 'S' && d.data[3] == 'K') {
-    auto r32 = [&](size_t off) -> uint32_t {
-      return (static_cast<uint32_t>(d.data[off]) << 24) |
-             (static_cast<uint32_t>(d.data[off + 1]) << 16) |
-             (static_cast<uint32_t>(d.data[off + 2]) << 8) |
-             static_cast<uint32_t>(d.data[off + 3]);
+  uint8_t rdb[512];
+  d.disk->read_sector(0, rdb);
+  if (rdb[0] == 'R' && rdb[1] == 'D' && rdb[2] == 'S' && rdb[3] == 'K') {
+    const auto r32 = [&](size_t off) {
+      return (uint32_t{rdb[off]} << 24) | (uint32_t{rdb[off + 1]} << 16) | (uint32_t{rdb[off + 2]} << 8) | rdb[off + 3];
     };
-    auto w32 = [&](size_t off, uint32_t v) {
-      d.data[off] = static_cast<uint8_t>((v >> 24) & 0xFFu);
-      d.data[off + 1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
-      d.data[off + 2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
-      d.data[off + 3] = static_cast<uint8_t>(v & 0xFFu);
-    };
-    // Clear RDBFF_LAST (0x01) and RDBFF_LASTTID (0x04) on IDE Master (slot 0) so Kickstart's
-    // scsi.device probes IDE Slave (slot 1, e.g. work.hdf / WORK:).
-    if (slot == 0) {
-      uint32_t rdb_flags = r32(5 * 4);
-      if ((rdb_flags & 0x05u) != 0) {
-        w32(5 * 4, (rdb_flags & ~0x05u) | 0x02u);
-        uint32_t summed_longs = r32(1 * 4);
-        if (summed_longs == 0 || summed_longs > 128) summed_longs = 64;
-        w32(2 * 4, 0u);
-        uint32_t sum = 0;
-        for (uint32_t i = 0; i < summed_longs; ++i) sum += r32(i * 4);
-        w32(2 * 4, 0u - sum);
-      }
-    }
     uint32_t rdb_cyls = r32(16 * 4);
     uint32_t rdb_spt = r32(17 * 4);
     uint32_t rdb_heads = r32(18 * 4);
@@ -2670,7 +2671,7 @@ void Machine::attach_ide(int slot, std::vector<uint8_t> image, bool ro, const st
       d.mult_count = 1;
       d.status = 0x50;
       d.error = 0x01;
-      return;
+      return true;
     }
   }
   if (sectors % (16 * 32) == 0) {
@@ -2695,6 +2696,7 @@ void Machine::attach_ide(int slot, std::vector<uint8_t> image, bool ro, const st
   d.mult_count = 1;
   d.status = 0x50;
   d.error = 0x01;
+  return true;
 }
 
 void Machine::reset_ide() {
@@ -2721,7 +2723,7 @@ void Machine::reset_ide() {
     d.clow = 0;
     d.chigh = 0;
     d.dhead = static_cast<uint8_t>(0xA0 | (i << 4));
-    d.status = d.data.empty() ? 0x00 : 0x50;
+    d.status = !d.disk ? 0x00 : 0x50;
     d.error = 0x01;
   }
   chipset_.gvp_irq = gvp_.irq() || gayle_irq() || a2090_.irq();
@@ -2785,12 +2787,19 @@ void Machine::ide_load_sector() {
   IdeDrive& d = ide_[ide_drv_];
   d.active = true;
   d.led_frames = 3;
-  uint64_t byte_off = static_cast<uint64_t>(ide_lba_) * 512u;
-  for (int i = 0; i < 512; ++i) {
-    ide_buf_[i] = (byte_off + i < d.data.size()) ? d.data[byte_off + i] : 0;
-  }
-  if (boot_from_df0_ && ide_lba_ < 64u &&
-      ide_buf_[0] == 'P' && ide_buf_[1] == 'A' && ide_buf_[2] == 'R' && ide_buf_[3] == 'T') {
+  if (d.disk) d.disk->read_sector(ide_lba_, ide_buf_);
+  else std::memset(ide_buf_, 0, sizeof ide_buf_);
+  const auto is_block = [&](const char* id) { return std::memcmp(ide_buf_, id, 4) == 0; };
+  // Kickstart looks for a second drive only when the first does not claim to be the last one.
+  const bool first_rdb = ide_drv_ == 0 && ide_lba_ == 0 && is_block("RDSK") && (ide_buf_[23] & 0x05u) != 0;
+  const bool partition = ide_lba_ < 64u && is_block("PART");
+  const auto be32 = [&](size_t o) -> uint64_t {
+    return (uint64_t{ide_buf_[o]} << 24) | (uint64_t{ide_buf_[o + 1]} << 16) | (uint64_t{ide_buf_[o + 2]} << 8) | ide_buf_[o + 3];
+  };
+  // Kickstart's IDE driver starts again at the beginning of the disk beyond 4 GB. Such a
+  // partition would destroy the others, so it is not mounted. The SCSI driver is patched for it.
+  const bool too_far = cfg_.aaa && partition && (be32(128 + 10 * 4) + 1) * be32(128 + 3 * 4) * be32(128 + 5 * 4) > 0x800000u;
+  if (first_rdb || too_far || (boot_from_df0_ && partition)) {
     auto r32 = [&](size_t o) -> uint32_t {
       return (static_cast<uint32_t>(ide_buf_[o]) << 24) | (static_cast<uint32_t>(ide_buf_[o + 1]) << 16) |
              (static_cast<uint32_t>(ide_buf_[o + 2]) << 8) | ide_buf_[o + 3];
@@ -2802,8 +2811,16 @@ void Machine::ide_load_sector() {
       ide_buf_[o + 3] = static_cast<uint8_t>(v & 0xFFu);
     };
     uint32_t flags = r32(5 * 4);
-    w32(5 * 4, flags & ~1u);            // Clear PBFF_BOOTABLE
-    w32(128 + 15 * 4, 0xFFFFFF80u);     // de_BootPri = -128
+    if (first_rdb) {
+      w32(5 * 4, (flags & ~0x05u) | 0x02u);  // Clear RDBFF_LAST and RDBFF_LASTTID
+    } else {
+      if (too_far) flags = (flags & ~1u) | 2u;  // PBFF_NOMOUNT
+      if (boot_from_df0_) {
+        flags &= ~1u;                       // Clear PBFF_BOOTABLE
+        w32(128 + 15 * 4, 0xFFFFFF80u);     // de_BootPri = -128
+      }
+      w32(5 * 4, flags);
+    }
     uint32_t slongs = r32(1 * 4);
     if (slongs == 0 || slongs > 128u) slongs = 64u;
     w32(2 * 4, 0u);
@@ -2842,20 +2859,7 @@ void Machine::ide_on_sector_write_done() {
   d.active = true;
   d.led_frames = 3;
   ide_pos_ = 0;
-  if (ide_cmd_ != 0x50 && !d.ro) {
-    uint64_t byte_off = static_cast<uint64_t>(ide_lba_) * 512u;
-    for (int i = 0; i < 512; ++i) {
-      if (byte_off + i < d.data.size()) d.data[byte_off + i] = ide_buf_[i];
-    }
-    if (!d.path.empty() && byte_off + 512u <= d.data.size()) {
-      std::fstream f(d.path, std::ios::in | std::ios::out | std::ios::binary);
-      if (f) {
-        f.seekp(static_cast<std::streamoff>(byte_off), std::ios::beg);
-        f.write(reinterpret_cast<const char*>(ide_buf_), 512);
-        f.flush();
-      }
-    }
-  }
+  if (ide_cmd_ != 0x50 && !d.ro && d.disk) d.disk->write_sector(ide_lba_, ide_buf_);
   ++ide_lba_;
   ide_set_lba(ide_lba_);
   if (ide_sectors_left_ > 0) --ide_sectors_left_;
@@ -2883,14 +2887,14 @@ void Machine::ide_exec_cmd(uint8_t cmd) {
       ide_[i].chigh = 0;
       ide_[i].dhead = static_cast<uint8_t>(0xA0 | (i << 4));
       ide_[i].error = 0x01;
-      ide_[i].status = ide_[i].data.empty() ? 0x00 : 0x50;
+      ide_[i].status = !ide_[i].disk ? 0x00 : 0x50;
     }
     ide_drv_ = 0;
-    if (!ide_[0].data.empty()) raise_ide_irq();
+    if (ide_[0].disk) raise_ide_irq();
     return;
   }
   IdeDrive& d = ide_[ide_drv_];
-  if (d.data.empty()) {
+  if (!d.disk) {
     d.status = 0x00;
     return;
   }
@@ -2979,7 +2983,7 @@ void Machine::ide_exec_cmd(uint8_t cmd) {
       put_word(57, static_cast<uint16_t>(cap & 0xFFFF));
       put_word(58, static_cast<uint16_t>(cap >> 16));
       put_word(59, static_cast<uint16_t>(0x0100 | d.mult_count));
-      uint32_t total = static_cast<uint32_t>(d.data.size() / 512);
+      uint32_t total = static_cast<uint32_t>(std::min<uint64_t>(d.bytes() / 512, 0x0FFFFFFFu));  // LBA28
       put_word(60, static_cast<uint16_t>(total & 0xFFFF));
       put_word(61, static_cast<uint16_t>(total >> 16));
       ide_cmd_ = 0xEC;
@@ -3071,15 +3075,15 @@ uint8_t Machine::gayle_read8(uint32_t addr) {
       case 0x0008: return d.scount;
       case 0x000C: return d.snum;
       case 0x0010:
-        if (ide_[0].data.empty() && ide_[1].data.empty()) return 0xFF;
+        if (!ide_[0].disk && !ide_[1].disk) return 0xFF;
         return d.clow;
       case 0x0014: return d.chigh;
       case 0x0018: return d.dhead;
       case 0x001C:
         gayle_cs_ &= ~0x80;
-        return d.data.empty() ? 0xFF : d.status;
+        return !d.disk ? 0xFF : d.status;
       case 0x1018:
-        return d.data.empty() ? 0xFF : d.status;
+        return !d.disk ? 0xFF : d.status;
     }
   }
   return 0;
@@ -3144,7 +3148,7 @@ void Machine::gayle_write8(uint32_t addr, uint8_t value) {
             ide_[i].chigh = 0;
             ide_[i].dhead = static_cast<uint8_t>(0xA0 | (i << 4));
             ide_[i].error = 0x01;
-            ide_[i].status = ide_[i].data.empty() ? 0x00 : 0x50;
+            ide_[i].status = !ide_[i].disk ? 0x00 : 0x50;
           }
           ide_drv_ = 0;
         }
@@ -3773,6 +3777,10 @@ void Machine::apply_cia_sync() {
 }
 
 uint8_t Machine::read8(uint32_t addr) {
+  if (const uint8_t* p = motherboard_ram(addr, 1)) {
+    apply_ramsey_bus_timing();
+    return *p;
+  }
   if ((addr & 0xFFFF0000u) == 0xFF000000u) {
     addr = 0x00E80000u | (addr & 0xFFFFu);
   }
@@ -4072,6 +4080,11 @@ uint8_t Machine::read8(uint32_t addr) {
 }
 
 void Machine::write8(uint32_t addr, uint8_t value) {
+  if (uint8_t* p = motherboard_ram(addr, 1)) {
+    apply_ramsey_bus_timing();
+    *p = value;
+    return;
+  }
   if ((addr & 0xFFFF0000u) == 0xFF000000u) {
     addr = 0x00E80000u | (addr & 0xFFFFu);
   }
@@ -4383,6 +4396,15 @@ uint16_t Machine::read16(uint32_t addr) {
   if (in_cpu_step_ && addr == cpu_.a[4] && addr != showconfig_patched_addr_ && addr >= 0x400u) {
     maybe_populate_showconfig_table(addr);
   }
+  // Nearly all accesses are to the motherboard's Fast RAM or to Kickstart. No card can be there.
+  if (const uint8_t* p = motherboard_ram(addr, 2)) {
+    apply_ramsey_bus_timing();
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+  }
+  if ((addr & 0xFFF80001u) == 0x00F80000u && !cfg_.a1000 && !kick_.empty()) {
+    const uint32_t off = (addr - 0x00F80000u) & (kick_.size() == 256 * 1024 ? 0x3FFFFu : 0x7FFFFu);
+    if (off + 1 < kick_.size()) return static_cast<uint16_t>((static_cast<uint16_t>(kick_[off]) << 8) | kick_[off + 1]);
+  }
   if (addr >= 0x01000000u) {
     if (!cpu_24bit_bus()) {
       if (cfg_.walker) {
@@ -4575,6 +4597,12 @@ uint16_t Machine::read16(uint32_t addr) {
 }
 
 void Machine::write16(uint32_t addr, uint16_t value) {
+  if (uint8_t* p = motherboard_ram(addr, 2)) {
+    apply_ramsey_bus_timing();
+    p[0] = static_cast<uint8_t>(value >> 8);
+    p[1] = static_cast<uint8_t>(value);
+    return;
+  }
   if ((addr & 0xFFFF0000u) == 0xFF000000u) {
     addr = 0x00E80000u | (addr & 0xFFFFu);
   }
@@ -5610,7 +5638,7 @@ std::string Machine::cpu_label() const {
   if (sam460_active()) return sam460_.cpu_label();
   if (pegasos2_active()) return pegasos2_.cpu_label();
   std::string s;
-  bool custom_speed_tag = true;
+  bool custom_speed_tag = true, cpu_named = false;
   const char* cstorm_cpu = (cfg_.cstorm_68k_type == 0) ? "MC68040" : "MC68060";
   if (cfg_.a4000 != 0) {
     std::string mname = (cfg_.a4000 == 3) ? "A4000T" : (cfg_.a4000 == 2 ? "A4000/040" : "A4000/030");
@@ -5674,8 +5702,12 @@ std::string Machine::cpu_label() const {
     } else if (cfg_.a4000_accel == 20) {
       s = mname + " + RCS X-Calibur: MC68040 @ " + std::to_string(cfg_.a4000_accel_mhz) + " MHz + " +
           std::to_string(cfg_.a4000_accel_ram_mb) + " MB 64-bit Burst RAM";
-    } else if (cfg_.aaa && cfg_.cpu64) {
-      s = "A4000 (AAA/Nyx): 68060-64 (" + std::to_string(cfg_.a4000_ram_mb + cfg_.z3_ram_mb) + " MB Fast)";
+    } else if (cfg_.aaa && cpu_choice(cfg_) != CpuChoice::Other) {
+      const CpuChoice cpu = cpu_choice(cfg_);
+      // Only the 68060-64 reaches the memory that AmigaOS does not see.
+      const int mb = cfg_.a4000_ram_mb + (cpu == CpuChoice::M68060_64 ? cfg_.z3_ram_mb : static_cast<int>(z3_32_size() >> 20));
+      s = std::string("A4000 (AAA/Nyx): ") + cpu_choice_name(cpu) + " (" + std::to_string(mb) + " MB Fast)";
+      cpu_named = true;
     } else if (cfg_.a4000 >= 2) {
       s = mname + (cfg_.aaa ? " (AAA/Nyx)" : " (AGA)") + ": MC68040 (MMU/FPU) @ 25 MHz (" + std::to_string(cfg_.a4000_ram_mb) + " MB Fast)";
     } else {
@@ -5845,7 +5877,7 @@ std::string Machine::cpu_label() const {
       s += ")";
     }
   }
-  if (cfg_.cpu_override > 0 && custom_speed_tag) {
+  if (cfg_.cpu_override > 0 && custom_speed_tag && !cpu_named) {
     static const char* kCpuNames[] = {
         "Auto", "68000", "68EC000", "68010", "68EC020", "68020", "68EC030", "68030",
         "68EC040", "68LC040", "68040", "68EC060", "68LC060", "68060", "68080 Viper"};
@@ -5853,13 +5885,13 @@ std::string Machine::cpu_label() const {
       s += std::string(" [CPU: ") + kCpuNames[cfg_.cpu_override] + "]";
     }
   }
-  if (cfg_.fpu_override > 0) {
+  if (cfg_.fpu_override > 0 && !cpu_named) {
     static const char* kFpuNames[] = {"Auto", "No FPU", "68881", "68882", "Internal FPU"};
     if (cfg_.fpu_override >= 1 && cfg_.fpu_override <= 4) {
       s += std::string(" [FPU: ") + kFpuNames[cfg_.fpu_override] + "]";
     }
   }
-  if (cfg_.mmu_override > 0) {
+  if (cfg_.mmu_override > 0 && !cpu_named) {
     static const char* kMmuNames[] = {"Auto", "No MMU", "68451", "68851", "68461", "Internal MMU"};
     if (cfg_.mmu_override >= 1 && cfg_.mmu_override <= 5) {
       s += std::string(" [MMU: ") + kMmuNames[cfg_.mmu_override] + "]";
@@ -6189,9 +6221,10 @@ bool Machine::attach_hd_live(int slot, const std::string& image_path, bool ro) {
   }
   if (slot < 0 || slot > 1 || path.empty()) return false;
   if (ide_active()) {
-    auto img = load_file(path);
-    if (img.empty()) return false;
-    attach_ide(slot, std::move(img), ro, path);
+    if (gvp_.target_attached(0) && same_disk(path, cfg_.scsi_hd0)) return true;  // it is there already
+    if (gvp_.target_attached(1) && same_disk(path, cfg_.scsi_hd1)) return true;
+    if (ide_[slot ^ 1].disk && same_disk(path, ide_[slot ^ 1].path)) return true;
+    if (!attach_ide(slot, path, ro)) return false;
     if (slot == 0) { cfg_.hdf = path; cfg_.hd0_ro = ro; }
     else { cfg_.hd1 = path; cfg_.hd1_ro = ro; }
     return true;
@@ -6208,10 +6241,7 @@ bool Machine::attach_hd_live(int slot, const std::string& image_path, bool ro) {
 bool Machine::reload_hd_slot_live(int slot) {
   if (slot < 0 || slot > 1) return false;
   if (ide_active() && !ide_[slot].path.empty()) {
-    auto img = load_file(ide_[slot].path);
-    if (img.empty()) return false;
-    attach_ide(slot, std::move(img), ide_[slot].ro, ide_[slot].path);
-    return true;
+    return attach_ide(slot, std::string(ide_[slot].path), ide_[slot].ro);
   }
   if (gvp_.enabled() && gvp_.target_attached(slot)) {
     const std::string& p = (slot == 0)
@@ -6251,20 +6281,21 @@ int Machine::max_hd_units() const {
 
 bool Machine::hd_present(int slot) const {
   if (slot < 0 || slot >= max_hd_units()) return false;
-  if (ide_active()) return !ide_[slot].data.empty();
+  if (ide_active()) return ide_[slot].disk != nullptr;
   return gvp_.controller_present() && gvp_.target_attached(slot);
 }
 
 bool Machine::hd_led(int slot) const {
   if (slot < 0 || slot >= max_hd_units()) return false;
-  if (ide_active()) return !ide_[slot].data.empty() && ide_[slot].led_frames > 0;
+  if (hd_on_a4091(slot)) return gvp_.target_active(slot) || (ide_[slot].disk && ide_[slot].led_frames > 0);
+  if (ide_active()) return ide_[slot].disk && ide_[slot].led_frames > 0;
   return gvp_.controller_present() && gvp_.target_attached(slot) && gvp_.target_active(slot);
 }
 
-uint32_t Machine::hd_bytes(int slot) const {
+uint64_t Machine::hd_bytes(int slot) const {
   if (slot < 0 || slot >= max_hd_units()) return 0;
-  if (ide_active()) return static_cast<uint32_t>(ide_[slot].data.size());
-  return gvp_.target_bytes(slot);
+  if (ide_active()) return ide_[slot].bytes();
+  return gvp_.target_size64(slot);
 }
 
 void Machine::set_cdrom_enabled(bool en) {
@@ -6274,7 +6305,7 @@ void Machine::set_cdrom_enabled(bool en) {
     gvp_.set_cdrom_drive_present(false);
     akiko_disc_changed_ = false;
     akiko_audio_playing_ = false;
-  } else if (gvp_.controller_present() || cfg_.cd32) {
+  } else if (cdrom_controller() || cfg_.cd32) {
     gvp_.set_cdrom_drive_present(true);
   }
 }
@@ -6293,7 +6324,13 @@ bool Machine::insert_cdrom(const std::string& path) {
   if (!load_cdrom_image(path, img)) return false;
   cfg_.cdrom = path;
   cfg_.cdrom_enabled = true;
-  if (gvp_.controller_present() || cfg_.cd32) {
+  if (cdrom_on_a4091()) {
+    if (gvp_.cdrom_inserted()) cdrom_empty_frames_ = 0;
+    gvp_.eject_cdrom();
+    gvp_.set_cdrom_drive_present(true);
+    cdrom_next_ = std::move(img);
+    if (cdrom_empty_frames_ >= kCdSwapFrames) run_cdrom_swap();
+  } else if (gvp_.controller_present() || cfg_.cd32) {
     gvp_.insert_cdrom(std::move(img), false);
     if (cfg_.cd32) {
       akiko_disc_changed_ = true;
@@ -6308,6 +6345,16 @@ bool Machine::insert_cdrom(const std::string& path) {
   return true;
 }
 
+void Machine::run_cdrom_swap() {
+  if (gvp_.cdrom_inserted()) return;
+  if (cdrom_empty_frames_ < kCdSwapFrames) {
+    ++cdrom_empty_frames_;
+  } else if (cdrom_next_.valid()) {
+    gvp_.insert_cdrom(std::move(cdrom_next_), false);
+    cdrom_next_ = CdRomImage{};
+  }
+}
+
 void Machine::eject_cdrom() {
   if (sam460_active()) {
     cfg_.cdrom.clear();
@@ -6320,6 +6367,8 @@ void Machine::eject_cdrom() {
     return;
   }
   cfg_.cdrom.clear();
+  cdrom_next_ = CdRomImage{};
+  if (gvp_.cdrom_inserted()) cdrom_empty_frames_ = 0;
   gvp_.eject_cdrom();
   akiko_disc_changed_ = false;
   akiko_audio_playing_ = false;
@@ -6331,12 +6380,12 @@ void Machine::eject_cdrom() {
 
 bool Machine::cdrom_inserted() const {
   if (cfg_.cd32) return cfg_.cdrom_enabled && gvp_.cdrom_inserted();
-  return cdrom_supported() && gvp_.controller_present() && gvp_.cdrom_inserted();
+  return cdrom_supported() && cdrom_controller() && (gvp_.cdrom_inserted() || cdrom_next_.valid());
 }
 
 bool Machine::cdrom_led() const {
   if (cfg_.cd32) return cfg_.cdrom_enabled && (akiko_cd_led_frames_ > 0 || gvp_.cdrom_active());
-  return cdrom_supported() && gvp_.controller_present() && gvp_.cdrom_active();
+  return cdrom_supported() && cdrom_controller() && gvp_.cdrom_active();
 }
 
 const std::string& Machine::cdrom_volume_id() const {
@@ -6578,6 +6627,17 @@ void Machine::prepare_for_ram_injection(uint32_t target_addr, bool for_execution
 void Machine::run_cycles(uint64_t cycles) {
   uint64_t start = cpu_.cycles;
   const bool check_bps = !debug_breakpoints_.empty() || debug_temp_bp_active_;
+  models_known_ = false;
+  cpu_model_now_ = cpu_model();
+  mmu_model_now_ = mmu_model();
+  bus_24bit_now_ = cpu_24bit_bus();
+  models_known_ = true;
+  const struct Forget {
+    bool& known;
+    ~Forget() { known = false; }
+  } forget{models_known_};
+  cpu_.refresh_cpu_cache();
+  chipset_.hidden = cfg_.aaa && aaa_.display_active();
   while (cpu_.cycles - start < cycles && !cpu_.halted) {
     if (check_bps) {
       const uint32_t cur_pc = cpu_.pc & ~1u;
@@ -6603,11 +6663,25 @@ void Machine::run_cycles(uint64_t cycles) {
         }
       }
     }
+    // A stopped CPU only waits for an interrupt, in steps of four cycles.
+    if (cpu_.stopped && !check_bps && !chip_bus_ && !ppc_.enabled() && interrupt_level() == 0) {
+      do {
+        const uint64_t left = (cycles - (cpu_.cycles - start) + 3) / 4;
+        const int to_clock = cck_accum_ + 4 >= fast_div_ ? 1 : (fast_div_ - cck_accum_ + 3) / 4;
+        const int steps = static_cast<int>(std::min<uint64_t>(left, static_cast<uint64_t>(to_clock)));
+        cpu_.wait_stopped(steps);
+        cck_accum_ += steps * 4;
+        int ccks = 0;
+        for (; cck_accum_ >= fast_div_; ++ccks) cck_accum_ -= fast_div_;
+        if (ccks > 0) advance_color_clocks(ccks);
+      } while (cpu_.cycles - start < cycles && interrupt_level() == 0);
+      continue;
+    }
     uint64_t before = cpu_.cycles;
     bool was_halted = cpu_.halted;
     already_clocked_ = 0;
     in_cpu_step_ = true;
-    cpu_.step();
+    cpu_.step_same_model();
     in_cpu_step_ = false;
     if (cpu_.halted && !was_halted && faults_logged_ < 8) {
       note(cpu_.dump_state());
@@ -6643,6 +6717,7 @@ void Machine::audio_to_stereo() {
 }
 
 void Machine::run_frame() {
+  if (cdrom_on_a4091()) run_cdrom_swap();
   if (sam460_active()) {
     sam460_.run_frame();
     audio_.assign(882, 0);
@@ -7592,7 +7667,7 @@ Machine::MemoryRegionProps Machine::memory_region_props(uint32_t addr) const {
   }
 
   if (const_cast<Machine*>(this)->z3_ptr(addr, 1) != nullptr) {
-    p.name = cfg_.aaa ? "68060-64 Fast RAM (4 GB / Zorro III)" : "Zorro III 32-Bit Fast RAM";
+    p.name = cfg_.aaa ? "AAA Fast RAM (Zorro III)" : "Zorro III 32-Bit Fast RAM";
     p.base_addr = (ram_exp_.base_addr() >= 0x10000000u) ? ram_exp_.base_addr() : 0x40000000u;
     p.size_kb = static_cast<uint32_t>(z3_ram_.size() / 1024u);
     p.bus_width_bits = cfg_.cpu64 ? 64 : 32;

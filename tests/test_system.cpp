@@ -4245,25 +4245,26 @@ int main() {
             }
             if (info->pcmcia_limit_kb > 0) ++pcmcia_cnt;
 
+            // A missing file must not stop the search for the cards tested below.
             FILE* f_adf = std::fopen(info->driver_adf, "rb");
             if (!f_adf) {
-              std::fprintf(stderr, "Missing RAM utility ADF: %s\n", info->driver_adf);
+              if (all_ram_assets_ok) std::fprintf(stderr, "Missing RAM utility ADF: %s\n", info->driver_adf);
               all_ram_assets_ok = false;
-              break;
+              continue;
             }
             std::fseek(f_adf, 0, SEEK_END);
             long adf_sz = std::ftell(f_adf);
             std::fclose(f_adf);
             if (adf_sz != 901120L) {
               all_ram_assets_ok = false;
-              break;
+              continue;
             }
 
             FILE* f_man = std::fopen(info->manual_txt, "rb");
             if (!f_man) {
-              std::fprintf(stderr, "Missing RAM manual: %s\n", info->manual_txt);
+              if (all_ram_assets_ok) std::fprintf(stderr, "Missing RAM manual: %s\n", info->manual_txt);
               all_ram_assets_ok = false;
-              break;
+              continue;
             }
             std::fclose(f_man);
           }
@@ -4409,25 +4410,26 @@ int main() {
             if (std::strcmp(info->slug, "aura") == 0) aura_id = ac;
             if (std::strcmp(info->slug, "onestopmusicshop") == 0) osms_id = ac;
 
+            // A missing file must not stop the search for the cards tested below.
             FILE* f_adf = std::fopen(info->driver_adf, "rb");
             if (!f_adf) {
-              std::fprintf(stderr, "Missing Audio driver ADF: %s\n", info->driver_adf);
+              if (all_audio_assets_ok) std::fprintf(stderr, "Missing Audio driver ADF: %s\n", info->driver_adf);
               all_audio_assets_ok = false;
-              break;
+              continue;
             }
             std::fseek(f_adf, 0, SEEK_END);
             long adf_sz = std::ftell(f_adf);
             std::fclose(f_adf);
             if (adf_sz != 901120L) {
               all_audio_assets_ok = false;
-              break;
+              continue;
             }
 
             FILE* f_man = std::fopen(info->manual_txt, "rb");
             if (!f_man) {
-              std::fprintf(stderr, "Missing Audio manual: %s\n", info->manual_txt);
+              if (all_audio_assets_ok) std::fprintf(stderr, "Missing Audio manual: %s\n", info->manual_txt);
               all_audio_assets_ok = false;
-              break;
+              continue;
             }
             std::fclose(f_man);
           }

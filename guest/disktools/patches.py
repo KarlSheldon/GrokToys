@@ -16,6 +16,7 @@ PROGRAMS = [
       (94948, b"\x02\x50")]),  # the last cylinder, now 5 digits, starts a character further left
     ("Format", "format", 13368, 0x98DCFA5D5B349891, 36, 0x3204, []),
     ("Info", "info", 1980, 0x0E6F13D699FC0D40, 32, 0x798, []),
+    ("Cpu", "cpu", 3652, 0xF7C69D8895EAD9D2, 32, 0xDF0, []),
 ]
 
 

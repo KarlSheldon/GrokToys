@@ -311,7 +311,13 @@ bool gunzip(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
 std::vector<uint8_t> load_maybe_gzip(const std::string& path) {
   std::ifstream in(path, std::ios::binary);
   if (!in) return {};
-  std::vector<uint8_t> raw((std::istreambuf_iterator<char>(in)), {});
+  in.seekg(0, std::ios::end);
+  const auto size = static_cast<int64_t>(in.tellg());
+  if (size <= 0) return {};
+  std::vector<uint8_t> raw(static_cast<size_t>(size));
+  in.seekg(0);
+  in.read(reinterpret_cast<char*>(raw.data()), size);
+  raw.resize(static_cast<size_t>(in.gcount()));
   if (!is_gzip(raw)) return raw;
   std::vector<uint8_t> out;
   if (!gunzip(raw, out)) return {};

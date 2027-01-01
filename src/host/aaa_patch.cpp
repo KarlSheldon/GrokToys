@@ -1,11 +1,13 @@
 #include "a500/aaa_patch.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace a500 {
@@ -228,9 +230,6 @@ std::vector<uint8_t> build_68060_library() {
   a.w(0x2440);           // movea.l d0,a2            ; a2 = libBase
   a.w2(0x254E, 0x0022);  // move.l  a6,$22(a2)       ; SysBase
   a.w2(0x2548, 0x0026);  // move.l  a0,$26(a2)       ; SegList
-  // Advertise 68060 + internal FPU in ExecBase->AttnFlags (+$128)
-  a.w2(0x006E, 0x00FF);
-  a.w(0x0128);           // ori.w   #$00FF,$0128(a6)
   // Is this a 68060-64? GETMEM64 is an illegal instruction elsewhere: catch that for this task.
   a.w2(0x266E, 0x0114);  // movea.l ThisTask(a6),a3
   a.w2(0x282B, 0x0032);  // move.l  tc_TrapCode(a3),d4
@@ -247,6 +246,9 @@ std::vector<uint8_t> build_68060_library() {
   a.w2(0x2541, 0x0036);  // move.l  d1,$36(a2)       ; Fast64SizeLo
   a.w2(0x257C, 0x3036);
   a.w2(0x3034, 0x003A);  // move.l  #'0604',$3A(a2)  ; 68060-64 signature, zero without one
+  // Only now it is known to be a 68060. On an older CPU these flags would crash exec.
+  a.w2(0x006E, 0x00FF);
+  a.w(0x0128);           // ori.w   #$00FF,$0128(a6)   ; AttnFlags: 68060 and its FPU
   a.w(0x2A4E);           // movea.l a6,a5
   a.w(0x2C4A);           // movea.l a2,a6
   a.w(0x6100);
@@ -426,7 +428,7 @@ std::vector<uint8_t> build_68060_library() {
   a.label("libname");
   a.cstr("68060.library");
   a.label("libid");
-  a.cstr("68060 46.3 (01.01.2027) GrokToys 68060-64\r\n");
+  a.cstr("68060 46.4 (01.01.2027) GrokToys 68060-64\r\n");
 
   return a.build();
 }
@@ -578,6 +580,14 @@ std::vector<RomResident> scan_residents(const std::vector<uint8_t>& kick) {
     out.push_back(std::move(r));
   }
   return out;
+}
+
+bool has_resident(const std::vector<RomResident>& all, std::string_view name) {
+  return std::any_of(all.begin(), all.end(), [&](const RomResident& r) { return r.name == name; });
+}
+
+bool is_kickstart_3(const std::vector<uint8_t>& kick) {
+  return kick.size() == 512 * 1024 && ((kick[12] << 8) | kick[13]) >= 39 && ((kick[12] << 8) | kick[13]) <= 40;
 }
 
 // guest/aaamodes/romtag.S: the residents, and the vectors for the filesystem.
@@ -750,6 +760,38 @@ AaaPatchReport patch_kickstart_for_aaa(std::vector<uint8_t>& kick) {
   r.message = r.large_disks ? "AAA screen modes, all memory and 64-bit disk access added to Kickstart"
                             : "AAA screen modes and all memory added to Kickstart";
   return r;
+}
+
+bool kickstart_lacks_workbench(const std::vector<uint8_t>& kick) {
+  return is_kickstart_3(kick) && !has_resident(scan_residents(kick), "workbench.library");
+}
+
+bool kickstart_has_workbench_for_a4000(const std::vector<uint8_t>& kick) {
+  if (!is_kickstart_3(kick) || kick[13] != 40) return false;
+  const auto all = scan_residents(kick);
+  return has_resident(all, "workbench.library") && has_resident(all, "A4000 bonus");
+}
+
+std::string find_kickstart_with_workbench(const std::vector<std::string>& folders) {
+  namespace fs = std::filesystem;
+  for (const auto& folder : folders) {
+    std::vector<fs::path> files;
+    std::error_code ec;
+    for (fs::directory_iterator it(fs::path(std::u8string(folder.begin(), folder.end())), ec), end; !ec && it != end; it.increment(ec)) {
+      std::error_code size_ec;
+      if (it->file_size(size_ec) == 512 * 1024 && !size_ec) files.push_back(it->path());
+    }
+    std::sort(files.begin(), files.end());
+    for (const auto& file : files) {
+      std::vector<uint8_t> kick(512 * 1024);
+      std::ifstream in(file, std::ios::binary);
+      if (!in.read(reinterpret_cast<char*>(kick.data()), static_cast<std::streamsize>(kick.size()))) continue;
+      if (!kickstart_has_workbench_for_a4000(kick)) continue;
+      const auto name = file.u8string();
+      return {name.begin(), name.end()};
+    }
+  }
+  return {};
 }
 
 bool write_aaa_os_patches(const std::string& out_dir) {

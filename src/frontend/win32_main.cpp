@@ -18,7 +18,12 @@
 
 #pragma comment(lib, "ole32.lib")
 
+#include "a500/disk_file.hpp"
 #include "a500/disk_image.hpp"
+#include "a500/ffs_volume.hpp"
+#include "a500/aaa_disk_patch.hpp"
+#include "a500/aaa_patch.hpp"
+#include "a500/hdz_image.hpp"
 #include "a500/rom_file.hpp"
 #include "a500/machine.hpp"
 #include "a500/chipset.hpp"
@@ -367,6 +372,7 @@ constexpr int kIdScsiHd0Detach = 2411;
 constexpr int kIdScsiHd1Attach = 2412;
 constexpr int kIdScsiHd1Detach = 2413;
 constexpr int kIdMkScsiHdf20 = 2414;
+constexpr int kIdScsiHdRo = 29990;  // +0 and +1
 constexpr int kIdMkScsiHdf40 = 2415;
 constexpr int kIdMkScsiHdf80 = 2416;
 constexpr int kIdMkScsiHdf160 = 2417;
@@ -479,6 +485,7 @@ constexpr int kIdA4kAccMan = 2563;
 constexpr int kIdA4kAccPdf = 2564;
 constexpr int kIdCpuOvrAuto = 2300;   // 2300..2314: Auto, 68000, 68EC000, 68010, 68EC020, 68020, 68EC030, 68030, 68EC040, 68LC040, 68040, 68EC060, 68LC060, 68060, 68080
 constexpr int kIdCpuOvrLast = 2314;
+constexpr int kIdCpuChoice = 9100;    // 9100..9104: a500::CpuChoice
 constexpr int kIdFpuOvrAuto = 2320;   // 2320..2324: Auto, None, 68881, 68882, Internal
 constexpr int kIdFpuOvrLast = 2324;
 constexpr int kIdMmuOvrAuto = 2330;   // 2330..2335: Auto, None, 68451, 68851 (68551), 68461, Internal
@@ -759,6 +766,7 @@ HWND g_hwnd = nullptr;
 HWND g_fx = nullptr;
 HWND g_disks_wnd = nullptr;
 HMENU g_menu = nullptr;
+bool g_all_menus = false;  // all_menus=1 in a500-roms.ini: the full menu bar
 bool g_status_bar = true;
 bool g_key_down[128]{};
 bool g_mouse_captured = false;
@@ -770,8 +778,15 @@ int g_mouse_dy = 0;
 
 // Shared-mode WASAPI with a lock-protected ring buffer and fractional linear resampler
 // synchronized to Paula's exact sample rate (~44,336.19 Hz PAL / ~44,744.31 Hz NTSC).
+//
+// The queue starts short, for low latency. Each time it runs dry, because the PC was too busy to keep up,
+// it is made longer, and it shrinks again after a while without trouble.
 struct WasapiOut {
   static constexpr size_t kRingCap = 16384;
+  static constexpr size_t kMinTarget = 1800;   // ~40 ms
+  static constexpr size_t kMaxTarget = 8100;   // ~180 ms
+  static constexpr size_t kTargetStep = 900;   // ~20 ms
+  static constexpr ULONGLONG kCalmMs = 30000;  // without a gap before the queue gets shorter
   struct Pair {
     int16_t l = 0;
     int16_t r = 0;
@@ -786,6 +801,8 @@ struct WasapiOut {
   Pair s0;
   Pair s1;
   bool primed = false;
+  size_t target = kMinTarget;  // pairs to keep queued
+  ULONGLONG calm_since = 0;
   HANDLE stop = nullptr;
   HANDLE thread = nullptr;
   bool ready = false;
@@ -794,7 +811,7 @@ struct WasapiOut {
     InitializeCriticalSection(&cs);
     stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     thread = CreateThread(nullptr, 0, &WasapiOut::entry, this, 0, nullptr);
-    SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
+    SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL);
     ready = true;
   }
 
@@ -812,8 +829,8 @@ struct WasapiOut {
     if (!ready || pcm.empty()) return;
     EnterCriticalSection(&cs);
     if (rate > 8000.0) src_rate = rate;
-    // Cap queued audio to ~90 ms (~4000 samples) so latency stays tight after turbo bursts.
-    const size_t max_keep = 4096;
+    // Drop the oldest sound if far too much is queued, so that it does not lag behind the picture.
+    const size_t max_keep = target + 4096;
     const size_t pairs = pcm.size() / 2;
     if (count + pairs > max_keep) {
       size_t drop = (count + pairs) - max_keep;
@@ -834,6 +851,15 @@ struct WasapiOut {
       }
     }
     LeaveCriticalSection(&cs);
+  }
+
+  // More sound is needed to keep the queue at its length.
+  bool hungry() {
+    if (!ready) return false;
+    EnterCriticalSection(&cs);
+    const bool low = count < target;
+    LeaveCriticalSection(&cs);
+    return low;
   }
 
   void shutdown() {
@@ -862,8 +888,26 @@ struct WasapiOut {
   static DWORD WINAPI entry(void* self) { return static_cast<WasapiOut*>(self)->run(); }
 
   DWORD run() {
-    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return 0;
+    // Windows gives threads registered for audio time even when every core is busy.
+    using Register = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+    if (const HMODULE avrt = LoadLibraryW(L"avrt.dll")) {
+      const auto add = reinterpret_cast<Register>(reinterpret_cast<void*>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW")));
+      DWORD task = 0;
+      if (add) add(L"Pro Audio", &task);
+    }
+    // Opens the default device again after it was unplugged or changed.
+    do {
+      play();
+    } while (WaitForSingleObject(stop, 500) == WAIT_TIMEOUT);
+    if (SUCCEEDED(hr)) CoUninitialize();
+    return 0;
+  }
+
+  // Plays on the current default device until told to stop or the device goes away.
+  void play() {
+    HRESULT hr;
     IMMDeviceEnumerator* en = nullptr;
     IMMDevice* dev = nullptr;
     IAudioClient* client = nullptr;
@@ -878,7 +922,7 @@ struct WasapiOut {
     if (FAILED(hr)) goto done;
     hr = client->GetMixFormat(&mix);
     if (FAILED(hr)) goto done;
-    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 500000, 0, mix, nullptr);
+    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1000000, 0, mix, nullptr);
     if (FAILED(hr)) goto done;
     hr = client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&render));
     if (FAILED(hr)) goto done;
@@ -888,7 +932,9 @@ struct WasapiOut {
       if (FAILED(client->GetCurrentPadding(&pad))) break;
       UINT32 frames = 0;
       client->GetBufferSize(&frames);
-      UINT32 want = frames > pad ? frames - pad : 0;
+      // The device's own buffer is filled to half, or to the top while the PC is struggling.
+      if (target < kMaxTarget / 2) frames /= 2;
+      const UINT32 want = frames > pad ? frames - pad : 0;
       if (!want) continue;
       BYTE* data = nullptr;
       if (FAILED(render->GetBuffer(want, &data))) break;
@@ -900,17 +946,19 @@ struct WasapiOut {
 
       EnterCriticalSection(&cs);
       if (!primed) {
-        // Wait until at least one full Amiga frame (~880 samples) is queued before starting playback
-        // so we never underrun mid-frame.
-        if (count >= 880) {
+        if (count >= target) {
           s0 = pop_locked();
           s1 = pop_locked();
           phase = 0.0;
           primed = true;
+          calm_since = GetTickCount64();
         }
+      } else if (target > kMinTarget && GetTickCount64() - calm_since > kCalmMs) {
+        target -= kTargetStep;
+        calm_since = GetTickCount64();
       }
-      // Gentle adaptive rate control (±0.6%) keeps the ring buffer centered around ~1800 samples (~40 ms).
-      double adj = 1.0 + std::clamp((static_cast<double>(count) - 1800.0) / 160000.0, -0.006, 0.006);
+      // Gentle adaptive rate control (±0.6%) keeps the queue near its target length.
+      double adj = 1.0 + std::clamp((static_cast<double>(count) - static_cast<double>(target)) / 160000.0, -0.006, 0.006);
       double step = (src_rate / dst_rate) * adj;
 
       for (UINT32 i = 0; i < want; ++i) {
@@ -928,6 +976,7 @@ struct WasapiOut {
               if (std::abs(s1.l) < 4 && std::abs(s1.r) < 4) {
                 s0 = s1 = {};
                 primed = false;
+                target = std::min(target + kTargetStep, kMaxTarget);
               }
             }
           }
@@ -955,8 +1004,6 @@ struct WasapiOut {
     if (client) client->Release();
     if (dev) dev->Release();
     if (en) en->Release();
-    CoUninitialize();
-    return 0;
   }
 };
 
@@ -1154,7 +1201,7 @@ std::string narrow(const std::wstring& w) {
   return s;
 }
 
-std::string open_file(HWND owner, const wchar_t* filter) {
+std::string open_file(HWND owner, const wchar_t* filter, const std::wstring& folder = L"") {
   wchar_t buf[MAX_PATH] = {};
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
@@ -1162,9 +1209,16 @@ std::string open_file(HWND owner, const wchar_t* filter) {
   ofn.lpstrFilter = filter;
   ofn.lpstrFile = buf;
   ofn.nMaxFile = MAX_PATH;
+  if (!folder.empty()) ofn.lpstrInitialDir = folder.c_str();
   ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   if (!GetOpenFileNameW(&ofn)) return "";
   return narrow(buf);
+}
+
+// Starts in this emulator's own folder: the last one used can be that of an older version,
+// with another copy of the same disk.
+std::string open_hard_disk(HWND owner) {
+  return open_file(owner, L"Hard disk (*.hdf;*.hdz;*.img)\0*.hdf;*.hdz;*.img\0All\0*.*\0", (exe_dir() / "media").wstring());
 }
 
 struct RomSlot {
@@ -1223,6 +1277,100 @@ std::string first_asset(std::initializer_list<const char*> names) {
   return "";
 }
 
+// Assigns a disk to one of the four places. The same disk in two places would be
+// destroyed, so a disk that has a place already can only move.
+bool assign_disk(HWND owner, std::string& place, const std::string& path) {
+  const std::pair<std::string*, const wchar_t*> places[] = {
+      {&g_cfg.hdf, L"IDE HD0"}, {&g_cfg.hd1, L"IDE HD1"}, {&g_cfg.scsi_hd0, L"SCSI HD0"}, {&g_cfg.scsi_hd1, L"SCSI HD1"}};
+  const std::string unpacked = path + ".unpacked.hdf";
+  std::error_code ec;
+  const auto disk = a500::DiskFile::open(std::filesystem::exists(widen(unpacked), ec) ? unpacked : path, true);
+  if ((&place == &g_cfg.hdf || &place == &g_cfg.hd1) && g_cfg.aaa && disk && disk->size() > (4ull << 30) &&
+      MessageBoxW(owner,
+                  L"This disk is larger than 4 GB. On IDE the Amiga cannot use the part beyond 4 GB, and "
+                  L"partitions there stay hidden. SCSI has no such limit.\n\nAttach it to IDE anyway?",
+                  L"Hard disks", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+    return false;
+  }
+  for (const auto& [other, name] : places) {
+    if (other == &place || !a500::same_disk(*other, path)) continue;
+    const std::wstring text = L"This disk is already attached as " + std::wstring(name) +
+                              L".\n\nMove it here? The Amiga restarts.";
+    if (MessageBoxW(owner, text.c_str(), L"Hard disks", MB_YESNO | MB_ICONQUESTION) != IDYES) return false;
+    other->clear();
+  }
+  place = path;
+  return true;
+}
+
+bool disk_in_use(const std::string& path) {
+  for (const auto* place : {&g_cfg.hdf, &g_cfg.hd1, &g_cfg.scsi_hd0, &g_cfg.scsi_hd1}) {
+    if (a500::same_disk(*place, path)) return true;
+  }
+  return false;
+}
+
+// A disk that AmigaOS cannot start from, usually damaged by an earlier version, would only
+// show a requester. Offer a fresh one from its .hdz, or to leave the disk out.
+void offer_disk_repair(std::string& place) {
+  constexpr std::string_view kWork = ".unpacked.hdf";
+  std::error_code ec;
+  std::string source = place;
+  if (a500::is_unpacked_hd_image(source) && std::filesystem::exists(widen(source.substr(0, source.size() - kWork.size())), ec)) {
+    source.resize(source.size() - kWork.size());
+  }
+  const std::string disk = a500::current_hd_image(source);
+  const std::string damage = disk.empty() ? std::string() : a500::boot_volume_damage(disk);
+  if (damage.empty()) return;
+  const auto name = [](const std::string& path) { return std::filesystem::path(widen(path)).filename().wstring(); };
+  std::wstring text = L"The hard disk " + name(disk) + L" is damaged, and the Amiga cannot start from it (" + widen(damage) + L").\n\n";
+  if (disk == source) {
+    text += L"Start without it? The file is not changed.";
+    if (MessageBoxW(nullptr, text.c_str(), L"Hard disks", MB_YESNO | MB_ICONWARNING) == IDYES) place.clear();
+    return;
+  }
+  text += L"Make a fresh one from " + name(source) + L"? The damaged disk is kept under another name, with the files you saved on it.";
+  if (MessageBoxW(nullptr, text.c_str(), L"Hard disks", MB_YESNO | MB_ICONWARNING) != IDYES) return;
+  if (a500::set_aside_hd_image(source).empty()) {
+    MessageBoxW(nullptr, L"The damaged disk could not be renamed. Another program may be using it.", L"Hard disks", MB_OK | MB_ICONWARNING);
+    return;
+  }
+  place = source;
+}
+
+void save_roms();
+
+// The Kickstart 3.1 of the A4000T has no workbench.library. With disks for the A4000, the
+// Workbench screen then opens but stays empty.
+void check_kickstart_has_workbench(HWND owner, bool may_switch) {
+  if (!g_cfg.aaa || g_cfg.a4000 == 0) return;
+  const auto missing = [](const std::string& path) {
+    std::ifstream in(std::filesystem::path(widen(path)), std::ios::binary);
+    return a500::kickstart_lacks_workbench({std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()});
+  };
+  if (!missing(g_cfg.kickstart)) return;
+  for (const auto& disk : {g_cfg.hdf, g_cfg.scsi_hd0}) {
+    const std::string file = disk.empty() ? std::string() : a500::current_hd_image(disk);
+    if (!file.empty() && a500::disk_has_workbench_library(file)) return;
+  }
+  const auto name = [](const std::string& path) { return std::filesystem::path(widen(path)).filename().wstring(); };
+  std::wstring text = L"The Kickstart " + name(g_cfg.kickstart) +
+                      L" is the one of the A4000T. It does not contain the Workbench, so the Workbench screen would stay empty.\n\n";
+  const auto folder = [](const char* sub) {
+    const auto s = (exe_dir() / sub).u8string();
+    return std::string(s.begin(), s.end());
+  };
+  const std::string other = may_switch ? a500::find_kickstart_with_workbench({folder("roms"), folder("media")}) : std::string();
+  if (!other.empty()) {
+    text += L"The emulator now uses " + name(other) + L" instead.";
+    g_cfg.kickstart = other;
+    save_roms();
+  } else {
+    text += L"Use the Kickstart 3.1 of the A4000 (version 40.68): copy it into the roms folder as kick31_a4000.rom.";
+  }
+  MessageBoxW(owner, text.c_str(), L"Kickstart", MB_OK | (other.empty() ? MB_ICONWARNING : MB_ICONINFORMATION));
+}
+
 std::string find_workbench_disk() {
   return first_asset({"media/aaa_wb31_100gb.hdz", "aaa_wb31_100gb.hdz", "media/aaa_wb31_100gb.hdf", "aaa_wb31_100gb.hdf"});
 }
@@ -1270,7 +1418,7 @@ const wchar_t* machine_title(const a500::Config& cfg) {
   if (cfg.a3000 == 4) return L"Amiga 3000UX";
   if (cfg.a3000 == 5) return L"Amiga 3500 Tower";
   if (cfg.a4000 == 1) return L"Amiga 4000/030";
-  if (cfg.aaa) return L"GrokToys Ai-AAA A4000 (68060-64, AAA/Nyx)";
+  if (cfg.aaa) return L"GrokToys Ai-AAA A4000 (AAA/Nyx)";
   if (cfg.a4000 == 2) return L"Amiga 4000/040";
   if (cfg.a4000 == 3) return L"Amiga 4000T";
   if (cfg.cdtv) return L"Amiga CDTV";
@@ -1546,6 +1694,8 @@ void write_cfg_to_stream(std::ostream& o, int model_id) {
   o << "a4000_ram_mb=" << g_cfg.a4000_ram_mb << "\n";
   o << "aaa=" << (g_cfg.aaa ? 1 : 0) << "\n";
   o << "cpu64=" << (g_cfg.cpu64 ? 1 : 0) << "\n";
+  o << "work_disk_off=" << (g_cfg.no_work_disk ? 1 : 0) << "\n";
+  o << "all_menus=" << (g_all_menus ? 1 : 0) << "\n";
   o << "aaa_modes_patch=" << (g_cfg.aaa_modes_patch ? 1 : 0) << "\n";
   o << "a4000_accel=" << g_cfg.a4000_accel << "\n";
   o << "a4000_accel_mhz=" << g_cfg.a4000_accel_mhz << "\n";
@@ -1762,6 +1912,8 @@ void read_cfg_from_stream(std::istream& in) {
     else if (k == "a4000_ram_mb") g_cfg.a4000_ram_mb = std::stoi(v);
     else if (k == "aaa") g_cfg.aaa = std::stoi(v) != 0;
     else if (k == "cpu64") g_cfg.cpu64 = std::stoi(v) != 0;
+    else if (k == "work_disk_off") g_cfg.no_work_disk = v == "1";
+    else if (k == "all_menus") g_all_menus = v == "1";
     else if (k == "aaa_modes_patch") g_cfg.aaa_modes_patch = std::stoi(v) != 0;
     else if (k == "a4000_accel") g_cfg.a4000_accel = std::stoi(v);
     else if (k == "a4000_accel_mhz") g_cfg.a4000_accel_mhz = std::stoi(v);
@@ -2023,7 +2175,7 @@ void rebuild() {
     }
   }
   if (!g_cfg.cd32 && !g_cfg.cdtv && (!g_cfg.hdf.empty() || !g_cfg.scsi_hd0.empty()) &&
-      g_cfg.hd1.empty() && g_cfg.scsi_hd1.empty()) {
+      g_cfg.hd1.empty() && g_cfg.scsi_hd1.empty() && !g_cfg.no_work_disk) {
     g_cfg.hd1 = a500::ensure_work_hdf((exe_dir() / "disks" / "work.hdf").string());
   }
   if (g_exp_staging_mode) {
@@ -2061,6 +2213,7 @@ void rebuild() {
     }
     return default_pdf_path;
   };
+  g_mac.reset();  // first: two machines need twice the memory, and this one still has the disks open
   g_print = std::make_unique<a500::PrintSpool>(pc);
   g_mac = std::make_unique<a500::Machine>(g_cfg);
   if (g_mac->aaa_disk_report().applied) {
@@ -2089,6 +2242,8 @@ void rebuild() {
 LARGE_INTEGER g_qpc_freq{};
 LARGE_INTEGER g_qpc_last{};
 double g_frame_accum = 0.0;
+ULONGLONG g_paint_ended_ms = 0;
+ULONGLONG g_paint_took_ms = 0;
 bool g_host_pen_active = false;
 ULONGLONG g_last_tablet_probe_ms = 0;
 bool g_host_tablet_present_cached = false;
@@ -2240,15 +2395,21 @@ void step_realtime_emulation(HWND hwnd) {
               static_cast<double>(g_qpc_freq.QuadPart);
   g_qpc_last = now;
   if (dt < 0.0) dt = 0.0;
-  if (dt > 0.05) dt = 0.05;  // Clamp after modal pause / window drag
   g_frame_accum += dt;
 
   const double frame_period = g_mac->is_pal() ? (1.0 / 50.0) : (1.0 / 59.94);
-  if (g_frame_accum > frame_period * 2.5) {
-    g_frame_accum = frame_period * 2.5;
-  }
+  // After a hold-up the missed frames are made up for, or the sound would have a gap as long as the
+  // hold-up. Longer ones are a closed laptop or a debugger, and are skipped.
+  constexpr double kMaxCatchUp = 0.25;
+  constexpr double kMaxBusy = 0.04;  // before the window gets a turn
+  g_frame_accum = std::min(g_frame_accum, kMaxCatchUp);
+  const auto busy = [&] {
+    LARGE_INTEGER t{};
+    QueryPerformanceCounter(&t);
+    return static_cast<double>(t.QuadPart - now.QuadPart) / static_cast<double>(g_qpc_freq.QuadPart);
+  };
   int stepped = 0;
-  while (g_frame_accum >= frame_period && stepped < 2) {
+  while (g_frame_accum >= frame_period && (stepped < 2 || busy() < kMaxBusy)) {
     g_frame_accum -= frame_period;
     poll_gamepad_input();
     flush_mouse_delta();
@@ -2261,8 +2422,31 @@ void step_realtime_emulation(HWND hwnd) {
     }
   }
   if (stepped > 0 && hwnd) {
+    // Sound comes first: while behind, show at most ten pictures a second, and spend no more than a
+    // fifth of the time on them. One a second is always shown.
+    const ULONGLONG wait = std::clamp<ULONGLONG>(g_paint_took_ms * 4, 100, 1000);
+    if (g_frame_accum >= frame_period && GetTickCount64() - g_paint_ended_ms < wait) return;
     InvalidateRect(hwnd, nullptr, FALSE);
     sync_disks_window();
+  }
+}
+
+// Keeps Windows from slowing the emulator down when other programs are busy or its window is covered.
+void ask_for_steady_timing() {
+  timeBeginPeriod(1);
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+  // PROCESS_POWER_THROTTLING_STATE: version, which settings to choose, and off for each of them.
+  struct {
+    ULONG version, control, state;
+  } throttling{1, 0, 0};
+  using Set = BOOL(WINAPI*)(HANDLE, int, LPVOID, DWORD);
+  const auto set = reinterpret_cast<Set>(
+      reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation")));
+  if (!set) return;  // Windows 7
+  constexpr int kPowerThrottling = 4;
+  for (const ULONG control : {5ul, 1ul}) {  // execution speed and timer resolution; Windows 10 knows only the first
+    throttling.control = control;
+    if (set(GetCurrentProcess(), kPowerThrottling, &throttling, sizeof throttling)) return;
   }
 }
 
@@ -2351,15 +2535,15 @@ void sync_storage_menus() {
   ModifyMenuW(g_menu, kIdHdAttach + 0, MF_BYCOMMAND | MF_STRING, kIdHdAttach + 0,
               g_cfg.cd32 ? L"Hard Drive Not Supported on CD32"
                          : (g_cfg.cdtv ? L"Hard Drive Not Supported on CDTV"
-                                       : (is_ide ? L"Attach HD0 (IDE Master)..."
+                                       : (is_ide ? L"Attach HD0 (IDE master)..."
                                                  : (is_3000 ? L"Attach HD0 (A3000 SCSI ID 0)..."
                                                             : ((is_2500 || g_cfg.a2000) ? L"Attach HD0 (Zorro II SCSI ID 0)..."
                                                                                         : L"Attach HD0 (GVP SCSI ID 0)...")))));
   ModifyMenuW(g_menu, kIdHdAttach + 1, MF_BYCOMMAND | MF_STRING, kIdHdAttach + 1,
               g_cfg.cd32 ? L"Hard Drive Not Supported on CD32"
                          : (g_cfg.cdtv ? L"Hard Drive Not Supported on CDTV"
-                                       : (is_ide ? L"Attach HD1 (IDE Slave — 80 MB WORK: / Secondary HD)..."
-                                                 : L"Attach HD1 (SCSI ID 1 — 80 MB WORK: / Secondary HD)...")));
+                                       : (is_ide ? L"Attach HD1 (IDE slave)..."
+                                                 : L"Attach HD1 (SCSI ID 1)...")));
   EnableMenuItem(g_menu, kIdHdAttach + 0, MF_BYCOMMAND | (hd0_ok ? MF_ENABLED : MF_GRAYED));
   EnableMenuItem(g_menu, kIdHdDetach + 0,
                  MF_BYCOMMAND | ((hd0_ok && !g_cfg.hdf.empty()) ? MF_ENABLED : MF_GRAYED));
@@ -2782,6 +2966,8 @@ void check_ram_menu() {
                  MF_BYCOMMAND | ((a3k_or_a4k && !g_cfg.scsi_hd0.empty()) ? MF_ENABLED : MF_GRAYED));
   EnableMenuItem(g_menu, kIdScsiHd1Detach,
                  MF_BYCOMMAND | ((a3k_or_a4k && !g_cfg.scsi_hd1.empty()) ? MF_ENABLED : MF_GRAYED));
+  CheckMenuItem(g_menu, kIdScsiHdRo, MF_BYCOMMAND | (g_cfg.scsi_hd0_ro ? MF_CHECKED : MF_UNCHECKED));
+  CheckMenuItem(g_menu, kIdScsiHdRo + 1, MF_BYCOMMAND | (g_cfg.scsi_hd1_ro ? MF_CHECKED : MF_UNCHECKED));
 
   const bool mmu_avail = (g_cfg.a600 && (g_cfg.a600_accel == 2 || g_cfg.a600_accel == 3)) ||
                          (g_cfg.a1200 && g_cfg.a1200_accel == 1) || g_cfg.a3000 != 0 || g_cfg.a4000 != 0 ||
@@ -2853,6 +3039,10 @@ void check_ram_menu() {
                      kIdFpuOvrAuto + std::clamp(g_cfg.fpu_override, 0, 4), MF_BYCOMMAND);
   CheckMenuRadioItem(g_menu, kIdMmuOvrAuto, kIdMmuOvrLast,
                      kIdMmuOvrAuto + std::clamp(g_cfg.mmu_override, 0, 5), MF_BYCOMMAND);
+  for (int i = 0; i < a500::kCpuChoices; ++i) {
+    CheckMenuItem(g_menu, kIdCpuChoice + i,
+                  MF_BYCOMMAND | (i == static_cast<int>(a500::cpu_choice(g_cfg)) ? MF_CHECKED : MF_UNCHECKED));
+  }
 
   // Core Chipset Versions (Agnus/Alice, Denise/Lisa, Paula, Gary/Fat Gary/Gayle/Akiko/Walker Toni FPGA, Ramsey, DMAC, Buster):
   // Enable relevant historical chip versions for the currently active Amiga model family.
@@ -3742,7 +3932,7 @@ void do_insert_cdrom_path(HWND owner, const std::string& path) {
   if (path.empty()) return;
   if (!cdrom_model_ok()) {
     MessageBoxW(owner,
-                L"CD-ROM is supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 2500, and Amiga 3000.\n\nSelect one of those models (or attach a side A570 / A600 hard drive) first.",
+                L"CD-ROM is supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 2500, Amiga 3000, and Amiga 4000.\n\nSelect one of those models (or attach a side A570 / A600 hard drive) first.",
                 L"CD-ROM", MB_OK | MB_ICONINFORMATION);
     return;
   }
@@ -3923,11 +4113,12 @@ void handle_dropped_files(HWND owner, HDROP hdrop, int preferred_floppy_unit) {
                     g_cfg.cd32 ? L"Amiga CD32 does not have a hard drive option."
                                : L"Amiga CDTV does not have a hard drive option.",
                     L"Hard Drives", MB_OK | MB_ICONINFORMATION);
-      } else {
+      } else if (!disk_in_use(path)) {
         int slot = (!g_cfg.hdf.empty() && g_cfg.hd1.empty()) ? 1 : 0;
         if (slot == 1) g_cfg.hd1 = path;
         else g_cfg.hdf = path;
         if (g_mac) g_mac->attach_hd_live(slot, path, slot == 0 ? g_cfg.hd0_ro : g_cfg.hd1_ro);
+        a500::settle_hard_disks(g_cfg);
         save_roms();
         check_ram_menu();
         sync_storage_menus();
@@ -3939,7 +4130,7 @@ void handle_dropped_files(HWND owner, HDROP hdrop, int preferred_floppy_unit) {
                     g_cfg.cd32 ? L"Amiga CD32 does not have a hard drive option."
                                : L"Amiga CDTV does not have a hard drive option.",
                     L"Hard Drives", MB_OK | MB_ICONINFORMATION);
-      } else {
+      } else if (!disk_in_use(path)) {
         // Attach dropped .HDF / .HDZ live without resetting the machine.
         int slot = 0;
         if (!g_cfg.hdf.empty() &&
@@ -3958,6 +4149,7 @@ void handle_dropped_files(HWND owner, HDROP hdrop, int preferred_floppy_unit) {
           g_mac->attach_hd_live(slot, path, slot == 0 ? g_cfg.hd0_ro : g_cfg.hd1_ro);
           report_hd_image_error(owner);
         }
+        a500::settle_hard_disks(g_cfg);
         save_roms();
         check_ram_menu();
         sync_storage_menus();
@@ -4928,7 +5120,7 @@ void apply_model_factory_defaults(int id) {
     g_cfg.slow_ram = false;
   }
   if (!g_cfg.cd32 && !g_cfg.cdtv && (!g_cfg.hdf.empty() || !g_cfg.scsi_hd0.empty()) &&
-      g_cfg.hd1.empty() && g_cfg.scsi_hd1.empty()) {
+      g_cfg.hd1.empty() && g_cfg.scsi_hd1.empty() && !g_cfg.no_work_disk) {
     g_cfg.hd1 = a500::ensure_work_hdf((exe_dir() / "disks" / "work.hdf").string());
   }
 }
@@ -4944,7 +5136,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       else if (id == kIdLoadRom) {
         auto p = open_file(hwnd, L"Kickstart ROM\0*.bin;*.rom\0All\0*.*\0");
-        if (!p.empty()) { g_cfg.kickstart = p; save_roms(); check_ram_menu(); rebuild(); }
+        if (!p.empty()) { g_cfg.kickstart = p; save_roms(); check_ram_menu(); check_kickstart_has_workbench(hwnd, false); rebuild(); }
       } else if (id == kIdLoadExt) {
         auto p = open_file(hwnd, L"Extended ROM\0*.bin;*.rom\0All\0*.*\0");
         if (!p.empty()) { g_cfg.ext_rom = p; save_roms(); rebuild(); }
@@ -4986,8 +5178,12 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                  : L"Amiga CDTV does not have a hard drive option.",
                       L"Hard Drives", MB_OK | MB_ICONINFORMATION);
         } else {
-          auto p = open_file(hwnd, L"Hardfile\0*.hdf;*.hdz;*.img\0All\0*.*\0");
-          if (!p.empty()) { g_cfg.hdf = p; save_roms(); check_ram_menu(); rebuild(); }
+          auto p = open_hard_disk(hwnd);
+          if (!p.empty() && assign_disk(hwnd, g_cfg.hdf, p)) {
+            save_roms();
+            check_ram_menu();
+            rebuild();
+          }
         }
       } else if (id == kIdLoadBoot) {
         auto p = open_file(hwnd, L"GVP / Guru ROM\0*.bin;*.rom;*.hex\0All\0*.*\0");
@@ -5255,17 +5451,21 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                       g_cfg.cd32 ? L"Amiga CD32 does not have a hard drive option."
                                  : L"Amiga CDTV does not have a hard drive option.",
                       L"Hard Drives", MB_OK | MB_ICONINFORMATION);
-        } else if (slot == 1 && !g_cfg.a600 && !g_cfg.a1200 && g_cfg.a3000 == 0 && g_cfg.a2500 == 0) {
+        } else if (slot == 1 && !g_cfg.a600 && !g_cfg.a1200 && g_cfg.a4000 == 0 && g_cfg.a3000 == 0 && g_cfg.a2500 == 0) {
           MessageBoxW(hwnd,
                       L"Only Amiga 600HD, Amiga 1200HD, Amiga 2500, and Amiga 3000 support a second hard drive.\n"
                       L"GVP HD8+ and GVP A530 support 1 hard drive only (HD0 at SCSI ID 0; no CD-ROM).",
                       L"Hard Drives", MB_OK | MB_ICONINFORMATION);
         } else {
-          std::string p = open_file(hwnd, L"Hardfile (*.hdf;*.hdz;*.img)\0*.hdf;*.hdz;*.img\0All files\0*.*\0");
-          if (!p.empty()) {
-            const bool had_hd = !g_cfg.hdf.empty() || !g_cfg.hd1.empty();
-            if (slot == 0) g_cfg.hdf = p;
-            else g_cfg.hd1 = p;
+          std::string p = open_hard_disk(hwnd);
+          const bool had_hd = !g_cfg.hdf.empty() || !g_cfg.hd1.empty();
+          if (!p.empty() && slot == 1 && g_cfg.hdf.empty() && g_cfg.a4000 != 0) {
+            if (MessageBoxW(hwnd, L"The Amiga sees IDE HD1 only when there is an IDE HD0.\n\nAttach this disk as HD0?",
+                            L"Hard disks", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+              slot = 0;
+            }
+          }
+          if (!p.empty() && assign_disk(hwnd, slot == 0 ? g_cfg.hdf : g_cfg.hd1, p)) {
             if ((g_cfg.a600 || g_cfg.a1200) && !had_hd) g_cfg.cdrom_enabled = true;
             save_roms();
             check_ram_menu();
@@ -5276,6 +5476,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int slot = id - kIdHdDetach;
         if (slot == 0) g_cfg.hdf.clear();
         else g_cfg.hd1.clear();
+        if (slot == 1) g_cfg.no_work_disk = true;
         if (g_cfg.hdf.empty() && g_cfg.hd1.empty()) {
           g_cfg.cdrom_enabled = false;
           g_cfg.cdrom.clear();
@@ -5302,7 +5503,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         for (int i = 0; i < max_units && i < 2; ++i) {
           wchar_t line[160];
           if (!g_mac || !g_mac->hd_present(i)) wsprintfW(line, L"HD%d  %s %d  not attached\n", i, bus, i);
-          else wsprintfW(line, L"HD%d  %s %d  %u bytes\n", i, bus, i, g_mac->hd_bytes(i));
+          else wsprintfW(line, L"HD%d  %s %d  %u MB\n", i, bus, i, static_cast<unsigned>(g_mac->hd_bytes(i) >> 20));
           msg += line;
           if (paths[i][0]) msg += widen(paths[i]) + L"\n";
         }
@@ -5360,7 +5561,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       } else if (id == kIdCdEnabled) {
         if (!cdrom_model_ok()) {
           MessageBoxW(hwnd,
-                      L"CD-ROM is supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 1200HD, Amiga 2500, and Amiga 3000.",
+                      L"CD-ROM is supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 1200HD, Amiga 2500, Amiga 3000, and Amiga 4000.",
                       L"CD-ROM", MB_OK | MB_ICONINFORMATION);
           return 0;
         }
@@ -5376,7 +5577,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         check_ram_menu();
         InvalidateRect(hwnd, nullptr, FALSE);
       } else if (id == kIdCdInsert) {
-        std::string p = open_file(hwnd, L"CD-ROM image (*.iso;*.cue;*.bin;*.img)\0*.iso;*.cue;*.bin;*.img\0All files\0*.*\0");
+        std::string p = open_file(hwnd, L"CD-ROM image (*.iso;*.cue;*.bin;*.img)\0*.iso;*.cue;*.bin;*.img\0All files\0*.*\0", (exe_dir() / "media").wstring());
         if (!p.empty()) do_insert_cdrom_path(hwnd, p);
       } else if (id == kIdCdEject) {
         g_cfg.cdrom.clear();
@@ -5388,7 +5589,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         std::wstring msg;
         if (!cdrom_model_ok()) {
           msg = L"CD-ROM: Unavailable on this configuration.\n"
-                L"Supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 1200HD, Amiga 2500, and Amiga 3000.";
+                L"Supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 1200HD, Amiga 2500, Amiga 3000, and Amiga 4000.";
         } else {
           msg += g_cfg.cdrom_enabled ? L"CD-ROM drive: Enabled\n" : L"CD-ROM drive: Disabled\n";
           if (g_cfg.cd32) {
@@ -6599,18 +6800,23 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         check_ram_menu();
         rebuild();
       } else if (id == kIdScsiHd0Attach || id == kIdScsiHd1Attach) {
-        std::string p = open_file(hwnd, L"SCSI Hard Disk (*.hdf;*.hdz;*.img)\0*.hdf;*.hdz;*.img\0All files\0*.*\0");
-        if (!p.empty()) {
-          if (id == kIdScsiHd0Attach) g_cfg.scsi_hd0 = p;
-          else g_cfg.scsi_hd1 = p;
+        std::string p = open_hard_disk(hwnd);
+        if (!p.empty() && assign_disk(hwnd, id == kIdScsiHd0Attach ? g_cfg.scsi_hd0 : g_cfg.scsi_hd1, p)) {
           g_cfg.accel_scsi_enabled = true;
           save_roms();
           check_ram_menu();
           rebuild();
         }
+      } else if (id == kIdScsiHdRo || id == kIdScsiHdRo + 1) {
+        bool& flag = id == kIdScsiHdRo ? g_cfg.scsi_hd0_ro : g_cfg.scsi_hd1_ro;
+        flag = !flag;
+        save_roms();
+        check_ram_menu();
+        rebuild();
       } else if (id == kIdScsiHd0Detach || id == kIdScsiHd1Detach) {
         if (id == kIdScsiHd0Detach) g_cfg.scsi_hd0.clear();
         else g_cfg.scsi_hd1.clear();
+        if (id == kIdScsiHd1Detach) g_cfg.no_work_disk = true;
         save_roms();
         check_ram_menu();
         rebuild();
@@ -6843,6 +7049,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_cfg.ext_rom.clear();
         save_roms();
         check_ram_menu();
+        check_kickstart_has_workbench(hwnd, false);
         rebuild();
       } else if (id == kIdFpu) {
         g_cfg.fpu = !g_cfg.fpu;
@@ -6876,6 +7083,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         save_roms();
         update_window_title();
         InvalidateRect(hwnd, nullptr, FALSE);
+      } else if (id >= kIdCpuChoice && id < kIdCpuChoice + a500::kCpuChoices) {
+        a500::choose_cpu(g_cfg, static_cast<a500::CpuChoice>(id - kIdCpuChoice));
+        save_roms();
+        check_ram_menu();
+        rebuild();
       } else if (id >= kIdCpuOvrAuto && id <= kIdCpuOvrLast) {
         g_cfg.cpu_override = id - kIdCpuOvrAuto;
         save_roms();
@@ -8295,7 +8507,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DROPFILES:
       handle_dropped_files(hwnd, reinterpret_cast<HDROP>(wp), -1);
       return 0;
-    case WM_PAINT: paint(hwnd); return 0;
+    case WM_PAINT: {
+      const ULONGLONG started = GetTickCount64();
+      paint(hwnd);
+      g_paint_ended_ms = GetTickCount64();
+      g_paint_took_ms = g_paint_ended_ms - started;
+      return 0;
+    }
     case WM_DESTROY:
       release_mouse();
       save_roms();
@@ -8310,7 +8528,89 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   }
 }
 
+void add_cpu_choices(HMENU menu) {
+  static constexpr const wchar_t* texts[a500::kCpuChoices] = {
+      L"68030 with MMU, 68881 FPU", L"68030 with MMU, 68882 FPU", L"68040 with MMU and FPU", L"68060 with MMU and FPU",
+      L"68060-64, 64-bit, with MMU and FPU"};
+  for (int i = 0; i < a500::kCpuChoices; ++i) AppendMenuW(menu, MF_STRING, kIdCpuChoice + i, texts[i]);
+}
+
+// The short menu bar: floppy, IDE and SCSI disks, CD-ROM, CPU, monitor and ROMs.
+HMENU make_short_menu() {
+  HMENU bar = CreateMenu();
+  const auto add = [](HMENU menu, int id, const wchar_t* text) {
+    AppendMenuW(menu, id == 0 ? MF_SEPARATOR : MF_STRING, static_cast<UINT_PTR>(id), id == 0 ? nullptr : text);
+  };
+  const auto menu = [&](const wchar_t* title) {
+    HMENU m = CreateMenu();
+    AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m), title);
+    return m;
+  };
+  HMENU floppy = menu(L"Floppy");
+  add(floppy, kIdInsert0, L"Insert disk in DF0...");
+  add(floppy, kIdEject0, L"Eject DF0");
+  add(floppy, 0, nullptr);
+  add(floppy, kIdInsert1, L"Insert disk in DF1...");
+  add(floppy, kIdEject1, L"Eject DF1");
+  add(floppy, 0, nullptr);
+  add(floppy, kIdMkAdf, L"Create blank disk (880 KB)...");
+  add(floppy, kIdRebootFromDf0, L"Restart from DF0");
+
+  HMENU ide = menu(L"IDE Hard Disk");
+  add(ide, kIdHdAttach + 0, L"Attach HD0...");
+  add(ide, kIdHdDetach + 0, L"Detach HD0");
+  add(ide, kIdHdRo + 0, L"HD0 read-only");
+  add(ide, 0, nullptr);
+  add(ide, kIdHdAttach + 1, L"Attach HD1...");
+  add(ide, kIdHdDetach + 1, L"Detach HD1");
+  add(ide, kIdHdRo + 1, L"HD1 read-only");
+
+  HMENU scsi = menu(L"SCSI Hard Disk");
+  add(scsi, kIdScsiHd0Attach, L"Attach HD0 (SCSI ID 0)...");
+  add(scsi, kIdScsiHd0Detach, L"Detach HD0");
+  add(scsi, kIdScsiHdRo + 0, L"HD0 read-only");
+  add(scsi, 0, nullptr);
+  add(scsi, kIdScsiHd1Attach, L"Attach HD1 (SCSI ID 1)...");
+  add(scsi, kIdScsiHd1Detach, L"Detach HD1");
+  add(scsi, kIdScsiHdRo + 1, L"HD1 read-only");
+
+  HMENU cd = menu(L"SCSI CD-ROM");
+  add(cd, kIdCdInsert, L"Insert CD (.iso, .cue, .bin, .img)...");
+  add(cd, kIdCdEject, L"Eject CD");
+
+  add_cpu_choices(menu(L"CPU"));
+
+  HMENU monitor = menu(L"Monitor");
+  for (int i = 0; i < kViewResCount; ++i) {
+    AppendMenuW(monitor, MF_STRING | (i == kDefaultViewResIdx ? MF_CHECKED : 0), kIdViewResBase + i, kViewRes[i].label);
+  }
+  add(monitor, 0, nullptr);
+  add(monitor, kIdVidPal, L"PAL (50 Hz)");
+  add(monitor, kIdVidNtsc, L"NTSC (60 Hz)");
+  add(monitor, 0, nullptr);
+  add(monitor, kIdBezel1084, L"Monitor frame");
+  add(monitor, kIdVidEffects, L"Display effects...");
+
+  HMENU rom = menu(L"ROM");
+  add(rom, kIdLoadRom, L"Load Kickstart ROM...");
+  add(rom, kIdLoadExt, L"Load extended ROM...");
+  HMENU kick = CreateMenu();
+  for (const auto& [id, text] : std::initializer_list<std::pair<int, const wchar_t*>>{
+           {kIdRomKick11, L"Kickstart 1.1"}, {kIdRomKick12, L"Kickstart 1.2"}, {kIdRomKick13, L"Kickstart 1.3"},
+           {kIdRomKick204, L"Kickstart 2.04"}, {kIdRomKick205, L"Kickstart 2.05"}, {kIdRomKick30_A1200, L"Kickstart 3.0 (A1200)"},
+           {kIdRomKick30_A4000, L"Kickstart 3.0 (A4000)"}, {kIdRomKick31, L"Kickstart 3.1 (A600)"},
+           {kIdRomKick31_A1200, L"Kickstart 3.1 (A1200)"}, {kIdRomKick31_A3000, L"Kickstart 3.1 (A3000)"},
+           {kIdRomKick31_A4000, L"Kickstart 3.1 (A4000)"}, {kIdRomKick31_A4000T, L"Kickstart 3.1 (A4000T)"}}) {
+    add(kick, id, text);
+  }
+  AppendMenuW(rom, MF_POPUP, reinterpret_cast<UINT_PTR>(kick), L"ROMs in the roms folder");
+  add(rom, 0, nullptr);
+  add(rom, kIdReset, L"Reset the Amiga");
+  return bar;
+}
+
 HMENU make_menu() {
+  if (!g_all_menus) return make_short_menu();
   HMENU bar = CreateMenu();
   HMENU file = CreateMenu();
   AppendMenuW(file, MF_STRING, kIdLoadRom, L"Load Kickstart ROM...");
@@ -9040,6 +9340,8 @@ HMENU make_menu() {
   HMENU cpu_ovr = CreateMenu();
   AppendMenuW(cpu_ovr, MF_STRING | MF_CHECKED, kIdCpuOvrAuto + 0, L"Auto (Use Machine / Expansion Default)");
   AppendMenuW(cpu_ovr, MF_SEPARATOR, 0, nullptr);
+  add_cpu_choices(cpu_ovr);
+  AppendMenuW(cpu_ovr, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(cpu_ovr, MF_STRING, kIdCpuOvrAuto + 1, L"MC68000 (24-bit Address Bus)");
   AppendMenuW(cpu_ovr, MF_STRING, kIdCpuOvrAuto + 2, L"MC68EC000 (24-bit Embedded 68000)");
   AppendMenuW(cpu_ovr, MF_STRING, kIdCpuOvrAuto + 3, L"MC68010 (VBR, SFC/DFC, MOVES, RTD, Loop Mode)");
@@ -9389,6 +9691,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   g_cfg.ntsc = false;
   const bool has_snap_on_boot = std::filesystem::exists(widen(default_snapshot_path())) ||
                                 std::filesystem::exists(exe_dir() / "snapshots" / "default_startup.a500snap");
+  // The machine looks for roms/a4091.rom and others from the current folder, which is another
+  // one when a shortcut starts the emulator.
+  if (std::error_code ec; std::filesystem::exists(exe_dir() / "roms", ec)) std::filesystem::current_path(exe_dir(), ec);
   load_roms();
   if (!has_snap_on_boot) {
     g_cfg.ntsc = false;  // Default to PAL for all models on startup unless snapshot saved
@@ -9397,14 +9702,29 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     std::error_code ec;
     return !path.empty() && std::filesystem::is_regular_file(widen(path), ec);
   };
+  for (auto* place : {&g_cfg.hdf, &g_cfg.scsi_hd0}) offer_disk_repair(*place);
   // Saved settings can name a Workbench disk that is not there, such as the .hdf of an .hdz.
   if (g_cfg.aaa && g_cfg.a4000 != 0 && g_cfg.hdf.empty() && !is_file(g_cfg.scsi_hd0)) {
-    if (const std::string disk = find_workbench_disk(); !disk.empty()) g_cfg.scsi_hd0 = disk;
+    if (const std::string disk = find_workbench_disk(); !disk.empty()) {
+      g_cfg.scsi_hd0 = disk;
+      offer_disk_repair(g_cfg.scsi_hd0);
+    }
   }
+  if (g_cfg.aaa && g_cfg.hdf.empty() && !g_cfg.scsi_hd0.empty() && g_cfg.commodore_scsi_ctrl == 5 && first_asset({"roms/a4091.rom"}).empty()) {
+    MessageBoxW(nullptr,
+                L"The file roms\\a4091.rom is missing. Without it the Amiga cannot start from a SCSI hard disk.\n\n"
+                L"The disk is now used on IDE, where only the first 4 GB work. To use all of it, copy a4091.rom into the "
+                L"roms folder, start again and attach the disk under SCSI Hard Disk.",
+                L"Hard disks", MB_OK | MB_ICONWARNING);
+    std::swap(g_cfg.hdf, g_cfg.scsi_hd0);
+  }
+  check_kickstart_has_workbench(nullptr, true);
+  a500::settle_hard_disks(g_cfg);  // earlier versions could save the same disk twice
   rebuild();
   // With a ROM and a hard disk the Amiga boots at once; otherwise the start screen waits.
   const bool boot_now = is_file(g_cfg.kickstart) && (is_file(g_cfg.scsi_hd0) || is_file(g_cfg.hdf)) &&
                         g_mac->hd_image_error().empty();
+  ask_for_steady_timing();
   g_audio.start();
 
   HICON h_icon_big = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(101), IMAGE_ICON,
@@ -9464,6 +9784,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       do {
         flush_mouse_delta();
         g_mac->run_frame();
+        // Frames go by faster than they sound, so take one whenever the queue has room.
+        if (g_audio.hungry()) g_audio.submit(g_mac->audio_stereo(), g_mac->audio_sample_rate());
         if (g_mac->debug_bp_hit()) {
           a500::asmide::notify_emulation_step();
           break;
@@ -9474,7 +9796,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       ULONGLONG now = GetTickCount64();
       if (g_mac && (now - last_paint_ms >= 16 || !g_mac->turbo_io_active())) {
         last_paint_ms = now;
-        g_audio.submit(g_mac->audio_stereo(), g_mac->audio_sample_rate());
         InvalidateRect(g_hwnd, nullptr, FALSE);
         sync_disks_window();
         UpdateWindow(g_hwnd);
