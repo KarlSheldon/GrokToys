@@ -28,6 +28,10 @@ std::vector<uint8_t> build_68060_library();
 std::vector<uint8_t> build_aaa_screenmodes();
 std::vector<uint8_t> build_aaa_mary_audio();
 
+// The AAABoing demo (guest/boing): an AmigaDOS program and its Workbench icon.
+std::vector<uint8_t> aaa_boing_demo();
+std::vector<uint8_t> aaa_boing_demo_icon();
+
 // Write Amiga hunk executables and README into out_dir.
 bool write_aaa_os_patches(const std::string& out_dir);
 

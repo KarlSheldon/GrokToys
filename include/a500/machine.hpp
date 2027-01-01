@@ -572,6 +572,7 @@ class Machine : public Bus {
   const AaaPatchReport& aaa_patch_report() const { return aaa_patch_; }
   const AaaDiskReport& aaa_disk_report() const { return aaa_disk_; }
   uint8_t chip_dma_read8(uint32_t addr) const;
+  const uint8_t* chip_dma_span(uint32_t addr, size_t bytes) const;  // nullptr when it is not in one piece
   const uint32_t* framebuffer() const;
   int fb_width() const;
   int fb_height() const;
@@ -1050,6 +1051,8 @@ class Machine : public Bus {
   int speed_mode() const { return cfg_.cpu_mhz >= 28 ? 2 : (cfg_.cpu_mhz >= 14 ? 1 : 0); }
   // Mono samples for the frame just completed, about 44.3 kHz (PAL) / 44.7 kHz (NTSC).
   const std::vector<int16_t>& audio() const { return audio_; }
+  // The same frame as left/right pairs. Only Mary differs between the two sides.
+  const std::vector<int16_t>& audio_stereo() const { return audio_stereo_; }
   double audio_sample_rate() const { return chipset_.audio_sample_rate(); }
 
   static std::vector<uint8_t> load_file(const std::string& path);
@@ -1234,7 +1237,9 @@ class Machine : public Bus {
   int hd_turbo_frames_ = 0;
   std::deque<uint8_t> key_queue_;
   int key_wait_e_ = 0;
+  void audio_to_stereo();
   std::vector<int16_t> audio_;
+  std::vector<int16_t> audio_stereo_;
   mutable std::vector<uint32_t> disp_fb_;
   mutable std::vector<uint32_t> disp_scratch_;
   mutable bool disp_dirty_ = true;

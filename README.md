@@ -46,6 +46,29 @@ Nyx screens are ordinary Workbench screens in the first 2 MB of Chip RAM: 1280x1
 
 Set `aaa_modes_patch=0` in `a500-roms.ini` (and in the default snapshot, if you saved one) to turn all of this off. Copies of the AAA tools are written to `media/patches`.
 
+## AAABoing demo
+
+`AAABoing` on the Workbench disk is the 1984 Boing ball for the AAA/Nyx chipset. Open the `WB31` disk and double-click the icon. It is added at the next start to disks that were already set up; `S/AAA-BoingDemo` records that.
+
+It runs in 42 display modes: every size from 320x256 to 1280x1024, each in these formats:
+
+- 256 colours in Nyx bitplanes
+- HAM10
+- 256 colours, chunky
+- 16-bit high colour
+- 24-bit full colour
+- 256 colours, PACKLUT compressed
+
+| Key | Action |
+| --- | --- |
+| Space | next mode |
+| Backspace | previous mode |
+| 1-7 | display size |
+| C | colour format |
+| Esc | exit |
+
+The scrolling text names each mode. Large pictures take a few seconds to draw at the standard CPU speed; the demo keeps moving and shows `NEXT:` until the new mode is ready.
+
 ## Docs
 
 - [docs/AAA-IMPLEMENTATION.md](docs/AAA-IMPLEMENTATION.md)

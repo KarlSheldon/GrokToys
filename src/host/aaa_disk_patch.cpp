@@ -12,6 +12,7 @@ namespace a500 {
 namespace {
 
 constexpr const char* kMarker = "S/AAA-FirstLaunch";
+constexpr const char* kDemoMarker = "S/AAA-BoingDemo";
 
 std::array<uint32_t, 3> amiga_now() {
   constexpr int64_t kAmigaEpoch = 252460800;  // 1 January 1978 in Unix time
@@ -75,6 +76,23 @@ void patch_volume(FfsVolume& vol, AaaDiskReport& report) {
   report.message = "Workbench disk set up: " + std::to_string(report.added.size()) + " files added";
 }
 
+// The demo has its own marker, so disks that an earlier version set up get it too.
+void add_demo(FfsVolume& vol, AaaDiskReport& report) {
+  if (vol.find(kDemoMarker) || !vol.bitmap_valid()) return;
+  const auto now = amiga_now();
+  std::vector<std::string> added;
+  if (vol.add_file("AAABoing", aaa_boing_demo(), 0, now)) added.push_back("AAABoing");
+  if (vol.add_file("AAABoing.info", aaa_boing_demo_icon(), 0, now)) added.push_back("AAABoing.info");
+  const std::string note =
+      "GrokToys added the demo SYS:AAABoing to this disk.\n"
+      "You can delete the demo. Delete this file to get it again at the next start.\n";
+  vol.add_file(kDemoMarker, {note.begin(), note.end()}, 0, now);
+  vol.commit();
+  report.added.insert(report.added.end(), added.begin(), added.end());
+  report.applied = true;
+  report.message += "; AAABoing demo added";
+}
+
 }  // namespace
 
 AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path) {
@@ -91,6 +109,13 @@ AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path) {
       report.applied = false;
       report.added.clear();
       report.message = std::string("Workbench disk not changed: ") + e.what();
+      return report;
+    }
+    try {
+      FfsVolume vol(hdf_path, i);
+      add_demo(vol, report);
+    } catch (const std::exception& e) {
+      report.message += std::string("; AAABoing demo not added: ") + e.what();
     }
     return report;
   }

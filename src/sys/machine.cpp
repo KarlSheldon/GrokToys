@@ -4828,6 +4828,11 @@ uint8_t Machine::chip_dma_read8(uint32_t addr) const {
   return chip_[addr % chip_.size()];
 }
 
+const uint8_t* Machine::chip_dma_span(uint32_t addr, size_t bytes) const {
+  addr &= cfg_.aaa ? 0xFFFFFFu : 0x1FFFFFu;
+  return addr + bytes <= chip_.size() ? chip_.data() + addr : nullptr;
+}
+
 uint16_t Machine::chip_read16(uint32_t addr) {
   // Custom Chipset DMA (Agnus / Alice) can ONLY address Chip RAM (19-bit 512KB on OCS,
   // 20-bit 1MB on ECS 8372A/8375-1MB, 21-bit 2MB on ECS 8372B/8375-2MB & AGA Alice).
@@ -6623,15 +6628,22 @@ void Machine::run_cycles(uint64_t cycles) {
   }
 }
 
+void Machine::audio_to_stereo() {
+  audio_stereo_.resize(audio_.size() * 2);
+  for (size_t i = 0; i < audio_.size(); ++i) audio_stereo_[i * 2] = audio_stereo_[i * 2 + 1] = audio_[i];
+}
+
 void Machine::run_frame() {
   if (sam460_active()) {
     sam460_.run_frame();
     audio_.assign(882, 0);
+    audio_to_stereo();
     return;
   }
   if (pegasos2_active()) {
     pegasos2_.run_frame();
     audio_.assign(882, 0);
+    audio_to_stereo();
     return;
   }
   if (gayle_active() && pcmcia_.card_present()) {
@@ -6662,12 +6674,16 @@ void Machine::run_frame() {
     rpi_direct_.tick_frame();
   }
   chipset_.end_of_frame_audio(audio_);
-  if (cfg_.aaa) {
-    aaa_.end_of_frame();
-    aaa_.mix_audio(audio_);
-  }
   if (audio_exp_.enabled()) {
     audio_exp_.mix_frame_audio(audio_, chipset_.audio_sample_rate());
+  }
+  audio_to_stereo();
+  if (cfg_.aaa) {
+    aaa_.end_of_frame();
+    aaa_.mix_audio(audio_stereo_);
+    for (size_t i = 0; i < audio_.size(); ++i) {
+      audio_[i] = static_cast<int16_t>((audio_stereo_[i * 2] + audio_stereo_[i * 2 + 1]) / 2);
+    }
   }
 }
 

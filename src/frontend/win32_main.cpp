@@ -771,15 +771,19 @@ int g_mouse_dy = 0;
 // synchronized to Paula's exact sample rate (~44,336.19 Hz PAL / ~44,744.31 Hz NTSC).
 struct WasapiOut {
   static constexpr size_t kRingCap = 16384;
+  struct Pair {
+    int16_t l = 0;
+    int16_t r = 0;
+  };
   CRITICAL_SECTION cs{};
-  int16_t ring[kRingCap]{};
+  Pair ring[kRingCap]{};
   size_t rpos = 0;
   size_t wpos = 0;
   size_t count = 0;
   double src_rate = 3546895.0 / 80.0;
   double phase = 0.0;
-  int16_t s0 = 0;
-  int16_t s1 = 0;
+  Pair s0;
+  Pair s1;
   bool primed = false;
   HANDLE stop = nullptr;
   HANDLE thread = nullptr;
@@ -802,14 +806,16 @@ struct WasapiOut {
     LeaveCriticalSection(&cs);
   }
 
+  // pcm holds left/right pairs.
   void submit(const std::vector<int16_t>& pcm, double rate = 3546895.0 / 80.0) {
     if (!ready || pcm.empty()) return;
     EnterCriticalSection(&cs);
     if (rate > 8000.0) src_rate = rate;
     // Cap queued audio to ~90 ms (~4000 samples) so latency stays tight after turbo bursts.
     const size_t max_keep = 4096;
-    if (count + pcm.size() > max_keep) {
-      size_t drop = (count + pcm.size()) - max_keep;
+    const size_t pairs = pcm.size() / 2;
+    if (count + pairs > max_keep) {
+      size_t drop = (count + pairs) - max_keep;
       if (drop >= count) {
         rpos = wpos = count = 0;
       } else {
@@ -817,8 +823,8 @@ struct WasapiOut {
         count -= drop;
       }
     }
-    for (int16_t v : pcm) {
-      ring[wpos] = v;
+    for (size_t i = 0; i < pairs; ++i) {
+      ring[wpos] = {pcm[i * 2], pcm[i * 2 + 1]};
       wpos = (wpos + 1) % kRingCap;
       if (count < kRingCap) {
         ++count;
@@ -844,9 +850,9 @@ struct WasapiOut {
     ready = false;
   }
 
-  int16_t pop_locked() {
+  Pair pop_locked() {
     if (count == 0) return s1;
-    int16_t v = ring[rpos];
+    const Pair v = ring[rpos];
     rpos = (rpos + 1) % kRingCap;
     --count;
     return v;
@@ -907,7 +913,7 @@ struct WasapiOut {
       double step = (src_rate / dst_rate) * adj;
 
       for (UINT32 i = 0; i < want; ++i) {
-        int16_t s = 0;
+        Pair s;
         if (primed) {
           while (phase >= 1.0) {
             phase -= 1.0;
@@ -917,27 +923,25 @@ struct WasapiOut {
             } else {
               // Buffer ran dry (e.g. paused); decay smoothly toward 0 to avoid clicks or loops.
               s0 = s1;
-              s1 = static_cast<int16_t>((static_cast<int>(s1) * 248) >> 8);
-              if (s1 > -4 && s1 < 4) {
-                s0 = s1 = 0;
+              s1 = {static_cast<int16_t>(s1.l * 31 / 32), static_cast<int16_t>(s1.r * 31 / 32)};
+              if (std::abs(s1.l) < 4 && std::abs(s1.r) < 4) {
+                s0 = s1 = {};
                 primed = false;
               }
             }
           }
-          double interp = static_cast<double>(s0) + (static_cast<double>(s1) - static_cast<double>(s0)) * phase;
-          int si = static_cast<int>(interp);
-          if (si > 32767) si = 32767;
-          if (si < -32768) si = -32768;
-          s = static_cast<int16_t>(si);
+          s.l = static_cast<int16_t>(s0.l + (s1.l - s0.l) * phase);
+          s.r = static_cast<int16_t>(s0.r + (s1.r - s0.r) * phase);
           phase += step;
         }
+        // Left and right go to the first two speakers, and alternate after that.
+        if (ch == 1) s.l = static_cast<int16_t>((s.l + s.r) / 2);
         if (flt) {
-          float v = s / 32768.0f;
           float* o = reinterpret_cast<float*>(data) + i * ch;
-          for (int c = 0; c < ch; ++c) o[c] = v;
+          for (int c = 0; c < ch; ++c) o[c] = ((c & 1) ? s.r : s.l) / 32768.0f;
         } else {
           int16_t* o = reinterpret_cast<int16_t*>(data) + i * ch;
-          for (int c = 0; c < ch; ++c) o[c] = s;
+          for (int c = 0; c < ch; ++c) o[c] = (c & 1) ? s.r : s.l;
         }
       }
       LeaveCriticalSection(&cs);
@@ -2043,7 +2047,7 @@ void rebuild() {
     // First launch: also leave copies of the AAA tools and the readme on the PC side.
     const std::filesystem::path patches = exe_dir() / "media" / "patches";
     std::error_code ec;
-    if (!std::filesystem::exists(patches / "README-PATCHES.txt", ec)) a500::write_aaa_os_patches(patches.string());
+    if (!std::filesystem::exists(patches / "AAABoing", ec)) a500::write_aaa_os_patches(patches.string());
   }
   if (g_mac->rtg().enabled() && g_cfg.rtg_card == 0) {
     g_cfg.rtg_card = g_mac->rtg().card_id();
@@ -2227,7 +2231,7 @@ void step_realtime_emulation(HWND hwnd) {
     poll_gamepad_input();
     flush_mouse_delta();
     g_mac->run_frame();
-    g_audio.submit(g_mac->audio(), g_mac->audio_sample_rate());
+    g_audio.submit(g_mac->audio_stereo(), g_mac->audio_sample_rate());
     ++stepped;
     if (g_mac->debug_bp_hit()) {
       a500::asmide::notify_emulation_step();
@@ -7706,7 +7710,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_frame_accum = 0.0;
           }
           if (g_mac && !g_mac->audio().empty()) {
-            g_audio.submit(g_mac->audio(), g_mac->audio_sample_rate());
+            g_audio.submit(g_mac->audio_stereo(), g_mac->audio_sample_rate());
           }
           if (hwnd) {
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -9440,7 +9444,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       ULONGLONG now = GetTickCount64();
       if (g_mac && (now - last_paint_ms >= 16 || !g_mac->turbo_io_active())) {
         last_paint_ms = now;
-        g_audio.submit(g_mac->audio(), g_mac->audio_sample_rate());
+        g_audio.submit(g_mac->audio_stereo(), g_mac->audio_sample_rate());
         InvalidateRect(g_hwnd, nullptr, FALSE);
         sync_disks_window();
         UpdateWindow(g_hwnd);

@@ -136,9 +136,26 @@ static void test_disk_patch() {
            "files that were already there are not replaced");
     expect(v.find("C/AAAScreenModes") && v.find("Prefs/Env-Archive/Sys/icontrol.prefs"), "missing files are added");
     expect(v.read(v.find("C/IPrefs")) == big, "a file with extension blocks reads back");
+    const auto demo = v.read(v.find("AAABoing")), icon = v.read(v.find("AAABoing.info"));
+    expect(demo == a500::aaa_boing_demo() && be32(demo, 0) == 0x3F3u, "the Boing demo is on the disk");
+    expect(icon == a500::aaa_boing_demo_icon() && be32(icon, 0) == 0xE3100001u, "with its icon");
   }
   const auto done = image();
   expect(!a500::patch_workbench_disk_for_aaa(hdf).applied && image() == done, "setup runs only once");
+
+  // A disk that a version without the demo set up gets only the demo.
+  a500::create_hdf(hdf, 20, true, true, "WB31");
+  {
+    a500::FfsVolume v(hdf, 0);
+    v.add_file("C/IPrefs", bytes("x"), 0, {});
+    v.add_file("S/Startup-Sequence", bytes("x"), 0, {});
+    v.add_file("S/AAA-FirstLaunch", bytes("x"), 0, {});
+    v.commit();
+  }
+  const auto older = a500::patch_workbench_disk_for_aaa(hdf);
+  expect(older.applied && older.added == std::vector<std::string>{"AAABoing", "AAABoing.info"},
+         "a disk that was already set up gets the demo");
+  expect(!a500::patch_workbench_disk_for_aaa(hdf).applied, "the demo is added only once");
 
   // An unvalidated volume (bitmap flag clear) must wait, without any write.
   a500::create_hdf(hdf, 20, true, true, "WB31");
@@ -222,6 +239,116 @@ static void test_planar_mode(a500::Machine& mac) {
   expect(!mac.aaa_chipset().display_active(), "the native display comes back");
 }
 
+// The same picture in every other display mode, moved by the line table, with the
+// display wrapping around the bitmap and a Monica sprite and its shadow on top.
+static void test_scroll_and_sprites(a500::Machine& mac) {
+  auto& aaa = mac.aaa_chipset();
+  constexpr uint32_t kBits = 0x00040000u, kLines = 0x00030000u, kSprite = 0x00031000u, kShade = 0x00032000u,
+                     kPalette = 0x00033000u;
+  constexpr int kW = 64, kH = 16, kShownW = 320, kShownH = 200;  // bitmap and display
+  constexpr uint32_t kPlane = 0x4000u, kColours[2] = {0x102030u, 0xFF8040u};
+  const auto on = [](int x, int y) { return x / 4 == y / 4; };  // whole PACKLUT cells
+  expect((aaa.read32(0x484) & 3u) == 3u, "AAAFEATURES reports line scroll, sprites and Mary DMA");
+  aaa.write32(0xC00, kColours[0]);
+  aaa.write32(0xC04, kColours[1]);
+  for (int i = 0; i < 8; ++i) write32(mac, kSprite + i * 4u, 0x02000202u);       // 4x8, colour 0 is transparent
+  for (int i = 0; i < 8; ++i) write32(mac, kShade + i * 4u, 0x03030303u);
+  for (int i = 0; i < 256; ++i) write32(mac, kPalette + i * 4u, 0);
+  write32(mac, kPalette + 8, 0x00ABCDEFu);
+  write32(mac, kPalette + 12, 0x01000000u);
+  for (int y = 0; y < kShownH; ++y)
+    write32(mac, kLines + y * 4u, (static_cast<uint32_t>(y * 9) << 16) | static_cast<uint32_t>(15 - (y & 15)));
+  for (int mode = 1; mode <= 5; ++mode) {
+    for (uint32_t a = 0; a < kPlane * 10; a += 4) write32(mac, kBits + a, 0);
+    uint32_t stride = 0;
+    for (int y = 0; y < kH; ++y) {
+      for (int x = 0; x < kW; ++x) {
+        const bool b = on(x, y);
+        const uint32_t c = kColours[b];
+        if (mode == 1) {  // HAM10, from the palette
+          stride = kW / 8;
+          const uint32_t at = kBits + static_cast<uint32_t>(y) * stride + static_cast<uint32_t>(x / 8);
+          if (b) mac.write8(at, static_cast<uint8_t>(mac.read8(at) | (0x80 >> (x & 7))));
+        } else if (mode == 2) {
+          stride = kW;
+          mac.write8(kBits + static_cast<uint32_t>(y * kW + x), b);
+        } else if (mode == 3) {
+          stride = kW * 2;
+          mac.write16(kBits + static_cast<uint32_t>(y * kW + x) * 2, b ? 0x7FFF : 0);
+        } else if (mode == 4) {
+          stride = kW;
+          for (uint32_t p = 0; p < 3; ++p)
+            mac.write8(kBits + p * kPlane + static_cast<uint32_t>(y * kW + x), static_cast<uint8_t>(c >> (16 - 8 * p)));
+        } else if (!(x & 3) && !(y & 3)) {
+          stride = kW / 4 * 6;
+          const uint32_t at = kBits + static_cast<uint32_t>(y / 4) * stride + static_cast<uint32_t>(x / 4) * 6;
+          mac.write16(at, 0x0001);
+          write32(mac, at + 2, b ? 0xFFFFFFFFu : 0);
+        }
+      }
+    }
+    for (uint32_t p = 0; p < 10; ++p) aaa.write32(p < 6 ? 0x3E0 + p * 4 : 0x5D8 + (p - 6) * 4, kBits + p * kPlane);
+    aaa.write32(0x3C4, 0);
+    aaa.write32(0x3C8, (static_cast<uint32_t>(kShownH) << 16) | kShownW);
+    aaa.write32(0x3CC, stride);
+    aaa.write32(0x3D8, (static_cast<uint32_t>(kW) << 16) | kH);
+    aaa.write32(0x3DC, kLines);
+    for (uint32_t n = 0; n < 8; ++n) aaa.write32(0x608 + n * 16, 0);
+    const auto sprite = [&](uint32_t n, uint32_t image, int x, int y) {
+      aaa.write32(0x600 + n * 16, image);
+      aaa.write32(0x604 + n * 16, (static_cast<uint32_t>(x & 0xFFFF) << 16) | static_cast<uint32_t>(y & 0xFFFF));
+      aaa.write32(0x608 + n * 16, (4u << 16) | 8u);
+      aaa.write32(0x60C + n * 16, 4);
+    };
+    sprite(0, kSprite, 318, -3);  // over the right edge and the top
+    sprite(1, kShade, 316, 4);
+    aaa.write32(0x680, kPalette);
+    aaa.write32(0x504, 0xF000u | (static_cast<uint32_t>(mode) << 8) | 10u);
+    aaa.end_of_frame();
+    bool same = mac.fb_width() == kShownW && mac.fb_height() == kShownH;
+    for (int y = 0; same && y < kShownH; ++y) {
+      for (int x = 0; x < kShownW; ++x) {
+        const bool b = on((x + y * 9) % kW, 15 - (y & 15));
+        uint32_t want = mode == 3 ? (b ? 0xFFFFFFu : 0) : kColours[b];
+        if (x >= 316 && y >= 4 && y < 12) want = (want >> 1) & 0x7F7F7Fu;
+        if (y < 5 && x == 318) want = 0xABCDEFu;
+        same = same && mac.framebuffer()[y * kShownW + x] == want;
+      }
+    }
+    expect(same, ("line scroll, wrapping, sprites and shadow in display mode " + std::to_string(mode)).c_str());
+  }
+  aaa.write32(0x504, 0);
+}
+
+// Mary's sample DMA: rate, 16-bit and 8-bit samples, stereo, and a new location at the end.
+static void test_mary_dma(a500::Machine& mac) {
+  auto& aaa = mac.aaa_chipset();
+  const uint32_t first = 0x00012000u, next = 0x00012100u;
+  for (uint32_t i = 0; i < 4; ++i) mac.write16(first + i * 2, static_cast<uint16_t>(0x1000 * (i + 1)));
+  for (uint32_t i = 0; i < 4; ++i) mac.write16(next + i * 2, 0);
+  const auto run = [&](int samples) {
+    for (int i = 0; i < samples * 80; ++i) aaa.color_clock();
+    std::vector<int16_t> pcm(static_cast<size_t>(samples) * 2, 0);
+    aaa.mix_audio(pcm);
+    return pcm;
+  };
+  run(1);
+  aaa.write32(0x4B8, first);  // channel 5
+  aaa.write32(0x4BC, 4);
+  aaa.write32(0x4C0, 160);    // half the output rate: every sample twice
+  aaa.write32(0x4C4, 32);     // half volume
+  aaa.write32(0x4CC, 0xB);    // on, 16-bit, right
+  aaa.write32(0x4B8, next);   // and then silence
+  const auto pcm = run(12);
+  bool ok = true;
+  for (size_t i = 0; i < 12; ++i) {
+    const int want = i < 8 ? static_cast<int>(i / 2 + 1) * 0x800 : 0;
+    ok = ok && pcm[i * 2] == 0 && pcm[i * 2 + 1] == want;
+  }
+  expect(ok, "Mary plays a 16-bit sample once at its own rate and volume, on the right only");
+  aaa.write32(0x4CC, 0);
+}
+
 static void test_genlock_probe(a500::Machine& mac) {
   const uint32_t C = 0x00DFF000u;
   const auto moves = [&] {
@@ -293,8 +420,7 @@ int main() {
   mac.aaa_chipset().write32(0x4AC, 64u);          // ch4 VOL = 64
   mac.aaa_chipset().write32(0x4B4, 0x0007u);      // ch4 CTL: enable + 16-bit wide + left
   mac.aaa_chipset().write32(0x490, 0x4D415259u);  // 'MARY' enable handshake
-  mac.aaa_chipset().write32(0x504, 3u << 8);      // briefly active so color_clock steps Mary
-  mac.aaa_chipset().color_clock();
+  for (int i = 0; i < 160; ++i) mac.aaa_chipset().color_clock();  // two output samples
   std::vector<int16_t> pcm(4, 0);
   mac.aaa_chipset().mix_audio(pcm);
   expect(mac.aaa_chipset().mary_audio_enabled() && pcm[0] == 0x4000 && pcm[1] == 0,
@@ -351,6 +477,8 @@ int main() {
   test_kickstart_patch();
   test_disk_patch();
   test_planar_mode(mac);
+  test_scroll_and_sprites(mac);
+  test_mary_dma(mac);
   test_genlock_probe(mac);
 
   const auto lib60 = a500::build_68060_library();

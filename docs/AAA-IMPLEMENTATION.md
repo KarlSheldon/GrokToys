@@ -41,3 +41,51 @@ Monica mode 7 (planar, 1 to 8 planes, classic palette and sprite 0 as the pointe
 `patch_workbench_disk_for_aaa` does the first-start setup of the Workbench disk through `FfsVolume`, which keeps all changes in memory until they are complete. It handles RDB disks with FFS partitions (DOS\1, DOS\3) and 512-byte blocks. Other disks, write-protected disks and volumes that still need validating are left alone.
 
 The classic chipset needed these parts for the ECS/AGA monitor drivers: beam counters that stop on external sync without a genlock (Kickstart otherwise assumes a genlock and hides those modes), FMODE BSCAN2/SSCAN2 scan doubling, and fields that keep alternating when BEAMCON0 LOLDIS is set.
+
+## Scrolling, sprites and Mary DMA
+
+These are also additions of this project. AAAFEATURES (`$DFF484`, read only) has bit 0 set for line scroll and sprites and bit 1 for Mary sample DMA.
+
+BPLCON (`$DFF504`) has the display mode in bits 8-10, the number of planes in bits 0-4, and:
+
+| Bit | Effect |
+| --- | --- |
+| 12 | use BPLSTRIDE, BPLSCROLL and BPLSIZE in this mode (mode 7 always does) |
+| 13 | wrap around horizontally at the width of the bitmap |
+| 14 | show the Monica sprites |
+| 15 | read the scroll position of every line from the table at BPLLINE |
+
+| Register | Name | Contents |
+| --- | --- | --- |
+| `$DFF3DC` | BPLLINE | DMA address of one longword for each display line: first pixel (signed), bitmap row |
+| `$DFF600 + n*16` | SPRxPT | DMA address of the image of sprite n (0-7), 8 bits a pixel, colour 0 transparent |
+| `+4` | SPRxPOS | position, signed x:y |
+| `+8` | SPRxSIZE | w:h |
+| `+12` | SPRxSTRIDE | bytes from one row to the next, 0 for the width |
+| `$DFF680` | SPRCPT | DMA address of the 256 longword colours of the sprites; bit 24 darkens what is behind |
+
+Sprite 0 is in front. Mary channels 4-7 start at `$DFF4A0 + (channel-4)*$18`:
+
+| Offset | Contents |
+| --- | --- |
+| `+0` | DMA address of the samples |
+| `+4` | number of samples, up to 65535 |
+| `+8` | colour clocks for each sample; 80 is the output rate of 44.3 kHz |
+| `+12` | volume, 1-64 |
+| `+20` | 1 on, 2 16-bit samples, 4 left, 8 right |
+
+As in Paula, a channel takes its address and length when it is switched on and again at the end of the sample. Write the next address right after the start to chain samples.
+
+## AAABoing
+
+The source is in `guest/boing`. `guest/build.sh` builds the program and its icon into `src/host/aaa_boing_demo.inc`, and `patch_workbench_disk_for_aaa` adds them to the Workbench disk.
+
+The CPU cannot redraw a large display for every frame, so the chips do the motion:
+
+- Each picture is drawn once. BPLLINE gives every band of the landscape and every floor row its own speed. The lines that come towards the viewer are spare bitmap rows that the table selects.
+- The ball is a sprite. It turns by cycling its colours, like the original.
+- The bounce is a 16-bit sample that already contains its echoes, which alternate between left and right.
+
+All of that runs in a vertical blank server while the main program draws the next mode into a second buffer. The demo uses the Chip RAM above 2 MB, at `$80000000`, which AmigaOS does not manage.
+
+The lettering comes from DejaVu Sans Bold, which may be used and redistributed freely (Bitstream Vera licence). `assets.py` generates it, the bounce and the tables.

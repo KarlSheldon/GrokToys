@@ -574,6 +574,8 @@ bool write_aaa_os_patches(const std::string& out_dir) {
   ok = write_file(dir / "AAAScreenModes", build_aaa_screenmodes()) && ok;
   ok = write_file(dir / "68060.library", build_68060_library()) && ok;
   ok = write_file(dir / "AAAMaryAudio", build_aaa_mary_audio()) && ok;
+  ok = write_file(dir / "AAABoing", aaa_boing_demo()) && ok;
+  ok = write_file(dir / "AAABoing.info", aaa_boing_demo_icon()) && ok;
   std::ofstream readme(dir / "README-PATCHES.txt");
   if (readme) {
     readme << "GrokToys Ai-AAA files for Workbench 3.x\n"
@@ -583,7 +585,8 @@ bool write_aaa_os_patches(const std::string& out_dir) {
            << "- LIBS:68060.library : 68060-64 library with 4 GB Fast RAM and 64-bit vectors\n"
            << "                       (Get64MemInfo/-30, Read64Ext/-36, Write64Ext/-42, Copy64Ext/-48)\n"
            << "- C:AAAScreenModes   : checks for the AAA chipset and loads the Monica CLUT\n"
-           << "- C:AAAMaryAudio     : sets up Mary 16-bit 8-channel audio\n\n"
+           << "- C:AAAMaryAudio     : sets up Mary 16-bit 8-channel audio\n"
+           << "- AAABoing           : the Boing ball demo for all NYX/AAA display modes\n\n"
            << "The NYX screen modes come from the emulator itself. For the other monitors on\n"
            << "such a disk, copy the drivers from SYS:Storage/Monitors to DEVS:Monitors.\n";
   }
