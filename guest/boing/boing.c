@@ -4,11 +4,13 @@
  *  - The picture is drawn once for each display mode. Monica's line scroll then moves
  *    every row by itself, which gives the parallax and the perspective of the floor.
  *  - The ball is a sprite that never changes. It turns by cycling its colours.
- *  - Mary plays the bounce from 16-bit samples that already contain the echoes.
+ *  - Trees, fish and planets are sprites too, in front of the ball and behind it.
+ *  - Mary plays the bounce from 16-bit samples that already contain the echoes, and the
+ *    music with her other six voices.
  * A vertical blank server runs all motion, so the demo keeps moving while the main
  * program draws the picture for the next mode.
  *
- * Rebuild with guest/build.sh.
+ * The pictures are in backdrops.h and the tunes in music.h. Rebuild with guest/build.sh.
  */
 #include "assets.h"
 
@@ -31,18 +33,18 @@ typedef long LONG;
 #define MARYCON REG(0x490)
 #define BPLCON REG(0x504)
 #define CLUT(i) REG(0xC00 + (i) * 4)
-#define AUD(ch, r) REG(0x4A0 + ((ch) - 4) * 0x18 + (r)) /* 0 LC, 4 LEN, 8 PER, C VOL, 14 CTL */
+#define AUD(ch, r) REG(((ch) < 4 ? 0x700 : 0x440) + (ch) * 0x18 + (r)) /* 0 LC, 4 LEN, 8 PER, C VOL, 14 CTL */
 #define SPR(n, r) REG(0x600 + (n) * 16 + (r))          /* 0 pointer, 4 position, 8 size, C stride */
 #define SPRCPT REG(0x680)
-#define CON_SCROLL_WRAP_SPRITES_LINES 0xF000UL
+#define CON_SCROLL_WRAP_SPRITES_LINES_CLUT 0xF800UL
 
 /* Chip RAM above 2 MB: the CPU sees it at $80000000, the chips at $200000. The
  * system does not manage it. */
 #define HIGH 0x80000000UL
 #define HIGH_SIZE 0x00E00000UL
 #define DMA(p) ((ULONG)(p) - HIGH + 0x200000UL)
-#define ARENA_SIZE 0x00510000UL /* one picture; there are two */
-#define TEXT_SIZE 0x00098000UL  /* one scroll text; there are three */
+#define ARENA_SIZE 0x00590000UL /* one picture and its sprites; there are two */
+#define TEXT_SIZE 0x000A8000UL  /* one scroll text; there are three */
 #define ECHO_LEN 62000
 
 extern ULONG lib_call(void *base, LONG offset, const ULONG *regs);
@@ -80,29 +82,15 @@ static const struct Format {
 
 /* ---- colours: every material is a ramp from level 0 to 255 ---- */
 
-enum { SKY, SUN, CLOUD, STAR, FAR, FARLIT, MID, MIDLIT, CITY, WINDOW, FLOOR, NEON, CYAN, NRAMPS };
+#define MAXRAMPS 16
 #define STOPS 5
-static const struct {
+struct Ramp {
   UBYTE n; /* entries in the 256 colour palette */
   ULONG c[STOPS];
-} ramps[NRAMPS] = {
-    {48, {0x07041C, 0x1E0A4E, 0x5B1685, 0xC72F8D, 0xFF8A5C}},  /* SKY */
-    {24, {0xFFF6B0, 0xFFD24A, 0xFF9A3C, 0xFF4F6E, 0xF02A9A}},  /* SUN */
-    {16, {0x2A1160, 0x44207F, 0x6A2F9B, 0x9A48B4, 0xD070C8}},  /* CLOUD */
-    {8, {0x50409A, 0x8878D0, 0xB8B0F0, 0xE0E0FF, 0xFFFFFF}},   /* STAR */
-    {20, {0x5A2A86, 0x743395, 0x9A409C, 0xBE559E, 0xE0789E}},  /* FAR */
-    {14, {0xFFB48C, 0xF08C98, 0xD06CA0, 0xB0509C, 0x9A409C}},  /* FARLIT, ends at FAR 128 */
-    {20, {0x2C1460, 0x381A6C, 0x4A2280, 0x6A2F90, 0x8A3C98}},  /* MID */
-    {14, {0xB45CC0, 0x9048B4, 0x7036A0, 0x582A8C, 0x4A2280}},  /* MIDLIT, ends at MID 128 */
-    {10, {0x0C0628, 0x10082E, 0x140A36, 0x1A0D42, 0x24124F}},  /* CITY */
-    {8, {0x2BE8FF, 0x66F0E0, 0xFFD45A, 0xFF9A4A, 0xFF5AC8}},   /* WINDOW */
-    {20, {0x4A1466, 0x2E0E52, 0x1C0A40, 0x110630, 0x0A0424}},  /* FLOOR */
-    {24, {0x4A1466, 0x8A1E9A, 0xE02CC0, 0xFF5CD8, 0xFFC4F4}},  /* NEON */
-    {18, {0x4A1466, 0x3A4CB0, 0x22A0E8, 0x50E0FF, 0xD8FFFF}},  /* CYAN */
 };
-static ULONG rgb[NRAMPS][256];
-static UBYTE ramp_base[NRAMPS];
-static ULONG clut[256];
+static const struct Ramp *ramps; /* of the picture that is being drawn */
+static ULONG rgb[MAXRAMPS][256];
+static UBYTE ramp_base[MAXRAMPS];
 
 static ULONG blend(ULONG a, ULONG b, ULONG t) { /* t: 0..256 */
   ULONG rb = ((a & 0xFF00FF) * (256 - t) + (b & 0xFF00FF) * t) >> 8 & 0xFF00FF;
@@ -110,9 +98,11 @@ static ULONG blend(ULONG a, ULONG b, ULONG t) { /* t: 0..256 */
   return rb | g;
 }
 
-static void make_colours(void) {
+static void make_colours(const struct Ramp *set, ULONG count, ULONG *clut) {
   ULONG r, i, next = 1;
-  for (r = 0; r < NRAMPS; ++r) {
+  ramps = set;
+  clut[0] = 0;
+  for (r = 0; r < count; ++r) {
     for (i = 0; i < 256; ++i) {
       ULONG p = i * (STOPS - 1) * 257 / 255; /* 8.8 position among the stops */
       ULONG k = p >> 8;
@@ -127,22 +117,29 @@ static void make_colours(void) {
 
 /* ---- scene ---- */
 
-enum { CLOUDS, SUNSET, PEAKS, HILLS, TOWN, NBANDS }; /* rows with one scroll speed each */
-static const WORD band_top[NBANDS + 1] = {0, 92, 400, 478, 556, 640}; /* in 1/1024 of the height */
-static const ULONG band_speed[NBANDS] = {2600, 500, 1500, 3200, 6400}; /* 1/65536 display widths a frame, /16 */
-#define HORIZON 640
 #define GLOW_ROWS 16 /* ready-made rows for the lines across the floor, by brightness */
 #define GROUND 926
 
+#define MAXBANDS 32 /* rows with one scroll speed each */
+#define NIMAGES 3   /* pictures for the sprites of a backdrop */
+#define NMOVERS 5   /* and how many of these sprites there are */
+#define MATERIALS 4 /* ramps for them, in 12 shades each */
+
+struct Backdrop;
 struct Scene {
   const struct Size *size;
   const struct Format *format;
+  const struct Backdrop *backdrop;
   UWORD w, h, bw, rows; /* display, and bitmap with its extra rows */
   ULONG stride, plane;  /* bytes from row to row and from plane to plane */
   UBYTE *bits;
   ULONG *lines[2]; /* BPLLINE tables */
-  UWORD band[NBANDS + 1];
-  UWORD glow; /* first ready-made row */
+  ULONG clut[256], materials[MATERIALS * 12];
+  UBYTE *images[NIMAGES];
+  UWORD imagew[NIMAGES], imageh[NIMAGES];
+  ULONG nbands;
+  UWORD band[MAXBANDS + 1];
+  UWORD grid, glow; /* first row of the neon floor, if there is one, and first ready-made row */
   /* For every floor row: spacing of the grid, where the middle of the display is
    * in the grid, distance, and how thick a line across is at that distance. */
   UWORD spacing[400], middle[400], dist[400], thick[400];
@@ -152,40 +149,6 @@ struct Scene {
 };
 static struct Scene scenes[2];
 static struct Scene *volatile current;
-
-/* ---- keys: a press also interrupts the drawing of a picture ---- */
-
-static UBYTE *window;
-static ULONG size, format, quit; /* what the user wants */
-
-static void read_keys(void) {
-  UBYTE *port, *msg;
-  if (!window) return;
-  port = *(UBYTE **)(window + 86);
-  while ((msg = (UBYTE *)CALL(SysBase, -372, 0, 0, 0, 0, (ULONG)port))) {
-    ULONG is_key = *(ULONG *)(msg + 20) == 0x400, key = *(UWORD *)(msg + 24);
-    ULONG repeat = *(UWORD *)(msg + 26) & 0x200;
-    CALL(SysBase, -378, 0, 0, 0, 0, 0, (ULONG)msg);
-    if (!is_key || repeat) continue;
-    if (key == 0x45) quit = 1;
-    if (key == 0x40 && ++size == NSIZES) { /* space */
-      size = 0;
-      format = (format + 1) % NFORMATS;
-    }
-    if (key == 0x41 && size-- == 0) { /* backspace */
-      size = NSIZES - 1;
-      format = (format + NFORMATS - 1) % NFORMATS;
-    }
-    if (key >= 1 && key <= NSIZES) size = key - 1;
-    if (key == 0x33) format = (format + 1) % NFORMATS; /* C */
-  }
-}
-
-/* Has the user asked for something other than this picture? */
-static ULONG interrupted(const struct Scene *s) {
-  read_keys();
-  return quit || s->size != &sizes[size] || s->format != &formats[format];
-}
 
 /* ---- drawing into a picture ---- */
 
@@ -455,13 +418,8 @@ static LONG isqrt(ULONG v) {
   return r;
 }
 
-static struct { LONG x, y, w, h; } blobs[16];
 static struct { LONG x, y, left, right; } peaks[24];
 static WORD jag[128];
-static struct { LONG x, y, w; ULONG seed; } houses[64];
-#define NSTARS 90
-static struct { WORD x, y, size, level; } stars[NSTARS];
-
 static ULONG make_peaks(ULONG top, ULONG bottom, ULONG step) {
   LONG bw = S->bw, x, n = 0, height = bottom - top;
   for (x = 0; x < bw && n < 24; x += XU(step) * (3 + rnd(3)) / 4, ++n) {
@@ -493,113 +451,67 @@ static void draw_peaks(ULONG y, ULONG n, ULONG top, ULONG bottom, ULONG body, UL
   }
 }
 
-static void draw_town(ULONG y, ULONG n, ULONG bottom) {
-  LONG unit = XU(5), line = YU(6), gap = YU(3), i;
-  if (unit < 2) unit = 2;
-  if (gap < 1) gap = 1;
-  if (line <= gap) line = gap + 1;
-  if (y + YU(8) >= bottom) {
-    span(0, S->bw, CITY, 0);
-    return;
-  }
-  for (i = 0; i < (LONG)n; ++i) {
-    LONG d = (LONG)y - houses[i].y, x, k = 0;
-    if (d < 0) {
-      if (houses[i].w > XU(34) && d > -YU(16)) span(houses[i].x + houses[i].w / 2, houses[i].x + houses[i].w / 2 + 1 + unit / 5, CITY, 255);
-      continue;
+#include "backdrops.h"
+
+/* ---- keys: a press also interrupts the drawing of a picture ---- */
+
+static UBYTE *window;
+static ULONG size, format, scenery, quit; /* what the user wants */
+static ULONG music_off;
+
+static void read_keys(void) {
+  UBYTE *port, *msg;
+  if (!window) return;
+  port = *(UBYTE **)(window + 86);
+  while ((msg = (UBYTE *)CALL(SysBase, -372, 0, 0, 0, 0, (ULONG)port))) {
+    ULONG is_key = *(ULONG *)(msg + 20) == 0x400, key = *(UWORD *)(msg + 24);
+    ULONG repeat = *(UWORD *)(msg + 26) & 0x200;
+    CALL(SysBase, -378, 0, 0, 0, 0, 0, (ULONG)msg);
+    if (!is_key || repeat) continue;
+    if (key == 0x45) quit = 1;
+    if (key == 0x40 && ++size == NSIZES) { /* space */
+      size = 0;
+      format = (format + 1) % NFORMATS;
     }
-    span(houses[i].x, houses[i].x + houses[i].w, CITY, 90 + 20 * (i & 3));
-    if (d == 0) span(houses[i].x, houses[i].x + houses[i].w, NEON, 120);
-    if (d % line < gap) continue; /* between two floors */
-    for (x = houses[i].x + unit; x + unit <= houses[i].x + houses[i].w; x += unit + (unit + 1) / 2, ++k) {
-      ULONG z = houses[i].seed ^ (ULONG)(d / line) * 2654435761UL ^ (ULONG)k * 40503UL * 65599UL;
-      z = z * 1103515245UL >> 20;
-      if ((z & 7) < 3) span(x, x + unit, WINDOW, houses[i].seed & 1 ? 128 + (z >> 4 & 127) : z >> 4 & 255);
+    if (key == 0x41 && size-- == 0) { /* backspace */
+      size = NSIZES - 1;
+      format = (format + NFORMATS - 1) % NFORMATS;
     }
+    if (key >= 1 && key <= NBACKDROPS) scenery = key - 1; /* the number keys */
+    if (key == 0x21) size = (size + 1) % NSIZES;          /* S */
+    if (key == 0x33) format = (format + 1) % NFORMATS; /* C */
+    if (key == 0x37) music_off ^= 1;                      /* M */
   }
 }
 
-static void draw_floor(ULONG r) { /* the lines that run away from the viewer */
-  LONG s = S->spacing[r], far = S->spacing[0], x, k = 0;
-  LONG core = s / 34 + 1, glow = s / 11 + 1;
-  LONG bright = 70 + 150 * (s - far) / (S->spacing[S->h - S->band[NBANDS] - 1] - far);
-  for (x = 0; x < S->bw + glow; x += s, ++k) {
-    if (s > 30) span(x < glow ? 0 : x - glow, x + glow > S->bw ? S->bw : x + glow, NEON, bright / 3);
-    span(x < core / 2 ? 0 : x - core / 2, x + core - core / 2 > S->bw ? S->bw : x + core - core / 2, NEON, bright);
-  }
+/* Has the user asked for something other than this picture? */
+static ULONG interrupted(const struct Scene *s) {
+  read_keys();
+  return quit || s->size != &sizes[size] || s->format != &formats[format] || s->backdrop != &backdrops[scenery];
 }
+
+/* ---- pictures ---- */
 
 static ULONG draw_picture(struct Scene *s) { /* 0 when interrupted */
-  ULONG y, i, n = 0, nblobs = 12;
-  S = s;
+  const struct Backdrop *b = s->backdrop;
+  LONG y, band = -1;
   seed = 20270101;
   cell_row = 0;
-  for (i = 0; i < nblobs; ++i) {
-    blobs[i].x = (i * 2 + 1) * s->bw / nblobs / 2 + rnd(XU(60) + 1);
-    blobs[i].y = YU(14 + rnd(62));
-    blobs[i].w = XU(70 + rnd(130));
-    blobs[i].h = YU(5 + rnd(9)) + 1;
-  }
-  for (i = 0; i < NSTARS; ++i) {
-    stars[i].x = rnd(s->bw);
-    stars[i].y = s->band[SUNSET] + rnd(s->band[PEAKS] - s->band[SUNSET] - YU(60));
-    stars[i].size = 1 + (rnd(4) == 0) * (1 + s->h / 700);
-    stars[i].level = 60 + rnd(195);
-  }
   for (y = 0; y < s->h; ++y) {
-    ULONG yq = s->format == &formats[PACKLUT] ? y & ~3UL : y; /* cells have only two colours */
-    LONG sky = yq * 255 / s->band[HILLS];
+    ULONG first = 0;
     if (!(y & 7) && interrupted(s)) return 0;
-    begin_row(y);
-    if (y < s->band[SUNSET]) {
-      span(0, s->bw, SKY, sky);
-      for (i = 0; i < nblobs; ++i) {
-        LONG d = (LONG)y - blobs[i].y, hh = blobs[i].h, hw;
-        if (d <= -hh || d >= hh) continue;
-        hw = blobs[i].w * isqrt((ULONG)(hh * hh - d * d) << 8) / (hh << 4);
-        span(blobs[i].x - hw - (d & 1) * hw / 8, blobs[i].x + hw, CLOUD, 110 + 120 * d / hh);
-      }
-    } else if (y < s->band[PEAKS]) {
-      LONG cy = YU(286), rad = YU(138), d = (LONG)yq - cy, stripe;
-      span(0, s->bw, SKY, sky);
-      for (i = 0; i < NSTARS; ++i) {
-        if ((LONG)y >= stars[i].y && (LONG)y < stars[i].y + stars[i].size)
-          span(stars[i].x, stars[i].x + (stars[i].size * xu + yu / 2) / yu, STAR, stars[i].level);
-      }
-      /* The sun: cut by stripes that widen towards the bottom */
-      stripe = d > -rad / 6 ? ((LONG)y - cy + rad / 6) * 1024 / YU(1024) % 24 : 24;
-      if (d > -rad && d < rad && stripe >= (d * 14 / rad > 1 ? d * 14 / rad : d > -rad / 6 ? 2 : 0)) {
-        LONG hw = isqrt((ULONG)(rad * rad - d * d) << 8);
-        hw = hw * (xu >> 8) / (yu >> 8) >> 4;
-        span(s->bw / 2 - hw, s->bw / 2 + hw, SUN, 128 + 127 * d / rad);
-      }
-    } else if (y < s->band[HILLS]) {
-      if (y == s->band[PEAKS]) n = make_peaks(y, s->band[HILLS], 120);
-      span(0, s->bw, SKY, sky);
-      draw_peaks(y, n, s->band[PEAKS], s->band[HILLS], FAR, FARLIT);
-    } else if (y < s->band[TOWN]) {
-      if (y == s->band[HILLS]) n = make_peaks(y, s->band[TOWN], 90);
-      span(0, s->bw, FAR, 128 + (yq - s->band[HILLS]) * 127 / (s->band[TOWN] - s->band[HILLS]));
-      draw_peaks(y, n, s->band[HILLS], s->band[TOWN], MID, MIDLIT);
-    } else if (y < s->band[NBANDS]) {
-      if (y == s->band[TOWN]) {
-        LONG x = 0, high = s->band[NBANDS] - y;
-        for (n = 0; x < s->bw && n < 64; ++n) {
-          houses[n].x = x;
-          houses[n].w = XU(22 + rnd(40));
-          houses[n].y = y + high * (rnd(4) == 0 ? 18 + rnd(20) : 42 + rnd(40)) / 100;
-          houses[n].seed = seed;
-          x += houses[n].w + XU(rnd(9));
-        }
-      }
-      span(0, s->bw, MID, 128 + (yq - s->band[TOWN]) * 127 / (s->band[NBANDS] - s->band[TOWN]));
-      draw_town(y, n, s->band[NBANDS]);
-    } else {
-      span(0, s->bw, FLOOR, (yq - s->band[NBANDS]) * 255 / (s->h - s->band[NBANDS]));
-      draw_floor(y - s->band[NBANDS]);
+    while (y == s->band[band + 1]) {
+      ++band;
+      first = 1;
     }
+    band_y0 = s->band[band];
+    band_y1 = s->band[band + 1];
+    yq = s->format == &formats[PACKLUT] ? y & ~3UL : (ULONG)y; /* cells have only two colours */
+    band_t = (yq - band_y0) * 255 / (band_y1 - band_y0);
+    begin_row(y);
+    b->row(band, y, first);
   }
-  for (; y < s->rows; ++y) {
+  for (; y < s->rows; ++y) { /* ready-made lines for the neon floor */
     begin_row(y);
     span(0, s->bw, CYAN, 30 + ((y - s->glow) >> 2) * 210 / (GLOW_ROWS - 1));
   }
@@ -608,17 +520,34 @@ static ULONG draw_picture(struct Scene *s) { /* 0 when interrupted */
   return 1;
 }
 
+/* The pictures of the sprites, after the bitmap */
+static ULONG draw_images(struct Scene *s, UBYTE *at) { /* 0 when interrupted */
+  const struct Backdrop *b = s->backdrop;
+  ULONG i;
+  for (i = 0; i < NIMAGES; ++i) {
+    O.w = s->imagew[i] = XU(b->size[i][0]);
+    O.h = s->imageh[i] = YU(b->size[i][1]);
+    O.p = s->images[i] = at;
+    if (!O.w) continue;
+    fill_bytes(at, O.w * O.h, 0, 0);
+    b->image(i);
+    at += (O.w * O.h + 15) & ~15UL;
+    if (interrupted(s)) return 0;
+  }
+  return 1;
+}
+
 /* ---- ball, shadow and text sprites ---- */
 
 #define T16(name) ((const WORD *)(assets + (name)))
 #define PHASES 16
-#define SHADES 15
+#define SHADES 12
 #define BALL_COLOUR(p, s) (1 + (p) * SHADES + (s))
-#define SHADE_COLOUR 241
+#define SHADE_COLOUR 193
 #define B(p) BALL_COLOUR(p, 0)
 static const UBYTE ball_index[PHASES] = {B(0), B(1), B(2),  B(3),  B(4),  B(5),  B(6),  B(7),
                                          B(8), B(9), B(10), B(11), B(12), B(13), B(14), B(15)};
-#define TEXT_COLOUR 242 /* 14 rows of a gradient */
+#define TEXT_COLOUR 194 /* 14 rows of a gradient; the sprites of the backdrop have the rest */
 
 static ULONG draw_ball(const struct Scene *s, UBYTE *out, LONG w, LONG h) { /* 0 when interrupted */
   static WORD front[4096];      /* light that depends on the height of the surface */
@@ -631,7 +560,7 @@ static ULONG draw_ball(const struct Scene *s, UBYTE *out, LONG w, LONG h) { /* 0
   for (i = 0; i < 2048; ++i) {
     LONG light = ((i & 511) - 256) * 64, shade = 1200 + (light > 0 ? light * 5 / 8 : 0);
     if (light > 15000) shade += (light - 15000) * 3;
-    shade += (i & 512 ? 384 : 0) + (i & 1024 ? 192 : 0);
+    shade = shade * 4 / 5 + (i & 512 ? 384 : 0) + (i & 1024 ? 192 : 0);
     shade >>= 10;
     shades[i >> 9][i & 511] = shade > SHADES - 1 ? SHADES - 1 : shade;
   }
@@ -728,11 +657,13 @@ static void draw_text(struct Scene *s) {
 
 /* ---- motion, in the vertical blank ---- */
 
-#define BOUNCE_FRAMES 74
+#include "music.h"
+
 static ULONG *palettes[2];  /* sprite colours */
-static UBYTE *echo_left, *echo_right, *silence;
+static UBYTE *echo_left, *echo_right;
 static volatile ULONG frames;
-static ULONG flip, band_pos[NBANDS], lateral, forward, spin;
+static ULONG flip, band_pos[MAXBANDS], mover_pos[NMOVERS], lateral, forward, spin;
+static LONG bounce = 72; /* frames from one bounce to the next: whole beats of the music */
 static LONG fall, ball_x = 12000, ball_dir = 1;
 static LONG text_x;
 static struct Scene *shown;
@@ -740,16 +671,10 @@ static UBYTE *our_screen, *intuition_base;
 static ULONG ball_rgb[2][SHADES];
 
 static volatile ULONG sound_ready;
-static void play(ULONG ch, UBYTE *sample, ULONG period, ULONG volume, ULONG side) {
+static void play_bounce(ULONG clocks, ULONG left, ULONG right) {
   if (!sound_ready) return;
-  AUD(ch, 0x14) = 0;
-  AUD(ch, 0) = DMA(sample);
-  AUD(ch, 4) = ECHO_LEN;
-  AUD(ch, 8) = period;
-  AUD(ch, 0xC) = volume < 1 ? 1 : volume;
-  AUD(ch, 0x14) = side | 3; /* 16-bit, on */
-  AUD(ch, 0) = DMA(silence); /* and this follows when it has played */
-  AUD(ch, 4) = 64;
+  start_voice(4, echo_left, ECHO_LEN, 0, clocks, left, LEFT);
+  start_voice(5, echo_right, ECHO_LEN, 0, clocks, right, RIGHT);
 }
 
 /* Each step of the cycle turns the ball by a sixteenth of two squares. */
@@ -762,22 +687,29 @@ static void spin_colours(ULONG *pal) {
   }
 }
 
+static void set_sprite(ULONG n, const UBYTE *image, ULONG w, ULONG h) {
+  SPR(n, 0) = DMA(image);
+  SPR(n, 8) = (w << 16) | h;
+  SPR(n, 12) = w;
+}
+
 static void show(const struct Scene *s) {
   ULONG i, base = DMA(s->bits);
   for (i = 0; i < 10; ++i) BPLPT(i) = base + i * s->plane;
+  for (i = 0; i < 256; ++i) CLUT(i) = s->clut[i];
+  for (i = 0; i < MATERIALS * 12; ++i) palettes[0][SCENE_COLOUR + i] = palettes[1][SCENE_COLOUR + i] = s->materials[i];
   BPLSTRIDE = s->stride;
   BPLSIZE = ((ULONG)s->bw << 16) | s->rows;
   DIWSTRT = 0;
   DIWSTOP = ((ULONG)s->h << 16) | s->w;
-  SPR(0, 0) = DMA(s->text);
-  SPR(0, 8) = ((ULONG)s->textw << 16) | s->texth;
-  SPR(0, 12) = s->textw;
-  SPR(1, 0) = DMA(s->ball);
-  SPR(1, 8) = ((ULONG)s->ballw << 16) | s->ballh;
-  SPR(1, 12) = s->ballw;
-  SPR(2, 0) = DMA(s->shadow);
-  SPR(2, 8) = ((ULONG)s->shadoww << 16) | s->shadowh;
-  SPR(2, 12) = s->shadoww;
+  for (i = 0; i < 8; ++i) SPR(i, 8) = 0;
+  set_sprite(0, s->text, s->textw, s->texth);
+  set_sprite(3, s->ball, s->ballw, s->ballh);
+  set_sprite(4, s->shadow, s->shadoww, s->shadowh);
+  for (i = 0; i < NMOVERS; ++i) {
+    const struct Mover *m = &s->backdrop->mover[i];
+    if (m->slot) set_sprite(m->slot, s->images[m->image], s->imagew[m->image], s->imageh[m->image]);
+  }
 }
 
 void vblank(void) {
@@ -788,7 +720,9 @@ void vblank(void) {
   if (!s) return;
   if (*(UBYTE **)(intuition_base + 60) != our_screen) { /* FirstScreen: another screen is in front */
     if (shown) {
-      for (b = 4; b < 8; ++b) AUD(b, 0x14) = 0;
+      music_stop();
+      AUD(4, 0x14) = 0;
+      AUD(5, 0x14) = 0;
       BPLCON = 0;
       shown = 0;
     }
@@ -801,15 +735,25 @@ void vblank(void) {
     text_x = s->w * 5 / 8; /* so that the name of the mode can be read at once */
   }
   flip ^= 1;
+  music_tick();
 
   /* Background: one scroll position for each band, one for each row of the floor */
   line = s->lines[flip];
-  for (b = 0, y = 0; b < NBANDS; ++b) {
+  for (b = 0, y = 0; b < s->nbands; ++b) {
     ULONG at;
-    band_pos[b] += band_speed[b] << 12;
+    band_pos[b] += (ULONG)s->backdrop->speeds[b] << 12;
     at = ((band_pos[b] >> 16) * s->bw & 0xFFFF0000UL) | y;
     for (; y < s->band[b + 1]; ++y) *line++ = at++;
   }
+  for (b = 0; b < NMOVERS; ++b) { /* and the sprites of the backdrop */
+    const struct Mover *m = &s->backdrop->mover[b];
+    if (!m->slot) break;
+    mover_pos[b] += ((ULONG)m->speed << 12) / m->laps;
+    x = s->w - (LONG)((((mover_pos[b] >> 16) + ((ULONG)m->phase << 8)) & 0xFFFF) * (s->bw * m->laps >> 2) >> 14);
+    y = m->y + (m->bob ? isin(frames * 7 + m->phase * 4) * m->bob / 256 : 0);
+    SPR(m->slot, 4) = ((ULONG)(UWORD)x << 16) | (UWORD)((LONG)y * s->h / 1024);
+  }
+  y = s->band[s->nbands];
   lateral += 900;
   forward += 2600;
   rows = s->h - y;
@@ -827,21 +771,25 @@ void vblank(void) {
     ULONG right = ball_x > 0;
     ball_x = right ? 65535 : 0;
     ball_dir = -ball_dir;
-    play(6, echo_left, 62, right ? 10 : 40, 4);
-    play(7, echo_right, 62, right ? 40 : 10, 8);
+    play_bounce(56, right ? 10 : 40, right ? 40 : 10);
   }
-  if (++fall >= BOUNCE_FRAMES) {
+  if (++fall >= bounce) {
+    const struct Tune *want = music_off || !sound_ready ? 0 : &tunes[s->backdrop - backdrops];
     fall = 0;
-    play(4, echo_left, 80, 62 - (ball_x * 40 >> 16), 4);
-    play(5, echo_right, 80, 22 + (ball_x * 40 >> 16), 8);
+    play_bounce(72, 62 - (ball_x * 40 >> 16), 22 + (ball_x * 40 >> 16));
+    if (want != tune) { /* the ball starts the music, and then lands on its beat */
+      music_stop();
+      if (want) music_start(want);
+      for (bounce = 72; want && bounce % (want->speed * 4); ++bounce) {}
+    }
   }
   spin -= ball_dir;
   x = (ULONG)ball_x * (s->w - s->ballw) >> 16;
-  t = 4 * fall * (BOUNCE_FRAMES - fall); /* 0 on the floor, BOUNCE_FRAMES squared at the top */
+  t = 4 * fall * (bounce - fall); /* 0 on the floor, bounce squared at the top */
   y = s->h * GROUND / 1024 - s->ballh;
-  y -= (ULONG)t * (y - s->h / 40) / (BOUNCE_FRAMES * BOUNCE_FRAMES);
-  SPR(1, 4) = ((ULONG)x << 16) | y;
-  SPR(2, 4) = ((ULONG)(UWORD)(x + (s->ballw - s->shadoww) / 2) << 16) | (s->h * GROUND / 1024 - s->shadowh / 2);
+  y -= (ULONG)t * (y - s->h / 40) / (bounce * bounce);
+  SPR(3, 4) = ((ULONG)x << 16) | y;
+  SPR(4, 4) = ((ULONG)(UWORD)(x + (s->ballw - s->shadoww) / 2) << 16) | (s->h * GROUND / 1024 - s->shadowh / 2);
   spin_colours(palettes[flip]);
   SPRCPT = DMA(palettes[flip]);
 
@@ -850,7 +798,7 @@ void vblank(void) {
   if (text_x < -(LONG)s->textw) text_x = s->w;
   SPR(0, 4) = ((ULONG)(UWORD)text_x << 16) | (UWORD)(s->h - s->texth - s->h / 128);
 
-  BPLCON = CON_SCROLL_WRAP_SPRITES_LINES | ((ULONG)s->format->mode << 8) | s->format->planes;
+  BPLCON = CON_SCROLL_WRAP_SPRITES_LINES_CLUT | ((ULONG)s->format->mode << 8) | s->format->planes;
 }
 
 /* ---- sound ---- */
@@ -895,27 +843,41 @@ static UBYTE *take(ULONG bytes) {
 }
 
 static char *message_end;
-static void compose(const char *lead, ULONG size, ULONG format) { /* the name of a mode */
+/* The name of a mode and its backdrop. What has just changed comes first. */
+static void compose(const char *lead, ULONG scenery_first) {
+  const char *name = backdrops[scenery].name;
   char *p = append(message, lead);
-  p = append(p, "NYX ");
-  p = append(p, sizes[size].name);
-  p = append(p, "  -  ");
-  message_end = append(p, formats[format].name);
+  if (scenery_first) p = append(append(p, name), "  -  ");
+  p = append(append(p, "NYX "), sizes[size].name);
+  p = append(append(p, "  -  "), formats[format].name);
+  if (!scenery_first) p = append(append(p, "  -  "), name);
+  message_end = p;
 }
 
-static ULONG build_scene(struct Scene *s) { /* 0 when interrupted */
-  ULONG size_now = size, format_now = format;
+static ULONG build_scene(struct Scene *s, const struct Scene *before) { /* 0 when interrupted */
+  const ULONG size_now = size, format_now = format, scenery_now = scenery;
+  const struct Backdrop *b = &backdrops[scenery_now];
   ULONG i, r, floor_rows, near;
+  S = s;
   s->size = &sizes[size_now];
   s->format = &formats[format_now];
+  s->backdrop = b;
   s->w = sizes[size_now].w;
   s->h = sizes[size_now].h;
   yu = ((ULONG)s->h << 16) / 1024;
   xu = ((ULONG)s->w << 16) / 1024 * 3 / 4; /* every mode fills a 4:3 display */
-  for (i = 0; i <= NBANDS; ++i) s->band[i] = (ULONG)band_top[i] * s->h / 1024 & ~3UL;
+  for (i = 0; i <= MAXBANDS; ++i) {
+    s->band[i] = (ULONG)b->tops[i] * s->h / 1024 & ~3UL;
+    if (b->tops[i] == 1024) break;
+  }
+  s->nbands = i;
+  make_colours(b->ramps, b->nramps, s->clut);
+  for (i = 0; i < MATERIALS * 12; ++i) s->materials[i] = rgb[i / 12][i % 12 * 255 / 11];
 
   /* The floor. Rows nearer than the horizon have a wider grid. */
-  floor_rows = s->h - s->band[NBANDS];
+  if (b->row == neon_row) --s->nbands;
+  s->grid = (ULONG)neon_tops[GRID] * s->h / 1024 & ~3UL;
+  floor_rows = s->h - s->grid;
   near = s->w / 6;
   for (r = 0; r < floor_rows; ++r) {
     ULONG d = r * 16 + floor_rows; /* 1/16 rows from the vanishing point */
@@ -934,7 +896,8 @@ static ULONG build_scene(struct Scene *s) { /* 0 when interrupted */
   else s->stride = s->bw * formats[format_now].bits / 8;
   s->plane = s->stride * s->rows;
   s->bits = arena[s - scenes];
-  if (!draw_picture(s)) return 0;
+  i = format_now == PLANAR ? 8 : format_now == HAM10 ? 10 : format_now == RGB24 ? 3 : 1;
+  if (!draw_picture(s) || !draw_images(s, s->bits + ((i * s->plane + 15) & ~15UL))) return 0;
 
   s->ballh = YU(400);
   s->ballw = XU(400);
@@ -950,9 +913,10 @@ static ULONG build_scene(struct Scene *s) { /* 0 when interrupted */
   s->ball = balls[size_now];
   s->shadow = shadows[size_now];
 
-  compose("", size_now, format_now);
-  append(message_end, "      SPACE: NEXT MODE   BACKSPACE: BACK   1-7: SIZE   C: COLOURS   ESC: EXIT"
-                      "      THE BOING BALL OF 1984 ON THE AAA CHIPS, WITH 16-BIT MARY SOUND");
+  if (interrupted(s)) return 0; /* the text below names what the user wants */
+  compose("", before && before->backdrop != b);
+  append(append(append(message_end, "      "), b->tribute),
+         "      SPACE: NEXT MODE   1-9: BACKDROP   S: SIZE   C: COLOURS   M: MUSIC   ESC: EXIT");
   draw_text(s);
   return 1;
 }
@@ -963,7 +927,7 @@ static void announce(struct Scene *s) {
   text.size = s->size;
   text.text = spare_text;
   spare_text = s->text;
-  compose("NEXT: ", size, format);
+  compose("NEXT: ", s->backdrop != &backdrops[scenery]);
   draw_text(&text);
   current = 0; /* the vertical blank waits while this changes */
   s->text = text.text;
@@ -976,8 +940,8 @@ static void announce(struct Scene *s) {
 static void make_ball_colours(void) {
   ULONG s, p;
   for (s = 0; s < SHADES; ++s) {
-    ball_rgb[0][s] = s < 11 ? blend(0x1E0210, 0xF01422, s * 256 / 10) : blend(0xF01422, 0xFFF0F0, (s - 10) * 64);
-    ball_rgb[1][s] = s < 11 ? blend(0x2A2450, 0xECECFA, s * 256 / 10) : blend(0xECECFA, 0xFFFFFF, (s - 10) * 64);
+    ball_rgb[0][s] = s < 9 ? blend(0x1E0210, 0xF01422, s * 256 / 8) : blend(0xF01422, 0xFFF0F0, (s - 8) * 85);
+    ball_rgb[1][s] = s < 9 ? blend(0x2A2450, 0xECECFA, s * 256 / 8) : blend(0xECECFA, 0xFFFFFF, (s - 8) * 85);
   }
   for (p = 0; p < 2; ++p) {
     for (s = 0; s < 256; ++s) palettes[p][s] = 0;
@@ -1011,7 +975,7 @@ void demo_main(void) {
   intuition = (void *)CALL(SysBase, -552, 39, 0, 0, 0, 0, (ULONG)"intuition.library");
   gfx = (void *)CALL(SysBase, -552, 39, 0, 0, 0, 0, (ULONG)"graphics.library");
   if (!intuition || !gfx) goto out;
-  if ((MONITORID & 0xFFFF) != 0x0AAA || (AAAFEATURES & 3) != 3) {
+  if ((MONITORID & 0xFFFF) != 0x0AAA || (AAAFEATURES & 7) != 7) {
     tell(intuition, "This demo needs the AAA/Nyx chipset\nof a newer GrokToys Ai-AAA.");
     goto out;
   }
@@ -1032,14 +996,14 @@ void demo_main(void) {
   echo_left = take(ECHO_LEN * 2);
   echo_right = take(ECHO_LEN * 2);
   silence = take(256);
+  instruments = take(A_MUSIC_END - A_WAVES);
+  for (i = 0; i < (A_MUSIC_END - A_WAVES) / 4; ++i) ((ULONG *)instruments)[i] = ((const ULONG *)(assets + A_WAVES))[i];
   fill_bytes(silence, 256, 0, 0);
 
-  make_colours();
   make_ball_colours();
-  build_scene(&scenes[0]); /* Workbench stays visible until this is ready */
+  build_scene(&scenes[0], 0); /* Workbench stays visible until this is ready */
 
-  /* An ordinary screen in front keeps Workbench away: it holds the palette of the
-   * bitplane modes and its window gets the keys. */
+  /* An ordinary screen in front keeps Workbench away, and its window gets the keys. */
   {
     static const ULONG tags[] = {0x80000023, 320, 0x80000024, 256, 0x80000025, 8,  /* width, height, depth */
                                  0x80000026, 0, 0x80000027, 0, 0x8000002D, 0x0F,   /* pens, type: custom */
@@ -1062,19 +1026,6 @@ void demo_main(void) {
   }
   CALL(intuition, -270, 1, 16, 0, 0, (ULONG)window, (ULONG)blank); /* SetPointer */
 
-  for (i = 0; i < 256; ++i) CLUT(i) = clut[i];
-  {
-    static ULONG table[2 + 256 * 3];
-    ULONG *t = table;
-    *t++ = 256UL << 16;
-    for (i = 0; i < 256; ++i) {
-      *t++ = (clut[i] >> 16) * 0x01010101UL;
-      *t++ = ((clut[i] >> 8) & 255) * 0x01010101UL;
-      *t++ = (clut[i] & 255) * 0x01010101UL;
-    }
-    CALL(gfx, -882, 0, 0, 0, 0, (ULONG)(screen + 44), (ULONG)table); /* LoadRGB32 */
-  }
-
   server[9] = (UBYTE)-10;                        /* priority */
   server[8] = 2;                                 /* NT_INTERRUPT */
   *(const char **)(server + 10) = "AAABoing";
@@ -1095,7 +1046,7 @@ void demo_main(void) {
     }
     if (quit) break;
     announce(&scenes[n]);
-    if (!build_scene(&scenes[n ^ 1])) continue;
+    if (!build_scene(&scenes[n ^ 1], &scenes[n])) continue;
     n ^= 1;
     current = &scenes[n];
     i = frames; /* the other picture is free once this one is on */
@@ -1103,7 +1054,7 @@ void demo_main(void) {
   }
 
   CALL(SysBase, -174, 5, 0, 0, 0, 0, (ULONG)server); /* RemIntServer */
-  for (i = 4; i < 8; ++i) AUD(i, 0x14) = 0;
+  for (i = 0; i < 8; ++i) AUD(i, 0x14) = 0;
   BPLCON = 0;
 out:
   if (window) {

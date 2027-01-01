@@ -48,7 +48,7 @@ Set `aaa_modes_patch=0` in `a500-roms.ini` (and in the default snapshot, if you 
 
 ## AAABoing demo
 
-`AAABoing` on the Workbench disk is the 1984 Boing ball for the AAA/Nyx chipset. Open the `WB31` disk and double-click the icon. It is added at the next start to disks that were already set up; `S/AAA-BoingDemo` records that.
+`AAABoing` on the Workbench disk is the 1984 Boing ball for the AAA/Nyx chipset. Open the `WB31` disk and double-click the icon. It is added at the next start to disks that were already set up; `S/AAA-BoingDemo` records that. A disk with the first version of the demo gets this one.
 
 It runs in 42 display modes: every size from 320x256 to 1280x1024, each in these formats:
 
@@ -63,11 +63,29 @@ It runs in 42 display modes: every size from 320x256 to 1280x1024, each in these
 | --- | --- |
 | Space | next mode |
 | Backspace | previous mode |
-| 1-7 | display size |
+| 1-9 | backdrop |
+| S | display size |
 | C | colour format |
+| M | music on or off |
 | Esc | exit |
 
-The scrolling text names each mode. Large pictures take a few seconds to draw at the standard CPU speed; the demo keeps moving and shows `NEXT:` until the new mode is ready.
+Each backdrop has its own scrolling layers, its own sprites in front of and behind the ball, and its own tune. They are original pictures and music, made as tributes; nothing is copied from the games.
+
+| Key | Backdrop | Tribute to |
+| --- | --- | --- |
+| 1 | Neon City | |
+| 2 | Two Moons | Shadow of the Beast |
+| 3 | Gem Land | The Great Giana Sisters |
+| 4 | Ancient Swamp | Lionheart |
+| 5 | Coral Reef | James Pond |
+| 6 | Sunny Wood | Superfrog |
+| 7 | Lost Jungle | Flashback |
+| 8 | Deep Space | Project-X |
+| 9 | Moonlit Sea | Agony |
+
+The music plays on Mary: six 16-bit voices for the tune and two for the bounce. The ball lands on the beat.
+
+The scrolling text names each mode and backdrop. Large pictures take a few seconds to draw at the standard CPU speed; the demo keeps moving and shows `NEXT:` until the new mode is ready.
 
 ## Docs
 

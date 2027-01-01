@@ -240,7 +240,7 @@ void FfsVolume::load_bitmap() {
 
 uint32_t FfsVolume::allocate() {
   load_bitmap();
-  // Nothing is ever freed here, so the search only has to go forward.
+  // commit() frees blocks only at its end, so the search only has to go forward.
   while (cursor_ < blocks_) {
     const uint32_t bit = cursor_ - reserved_;
     const uint32_t key = bitmap_keys_[bit / kBitsPerBitmapBlock];
@@ -307,6 +307,36 @@ bool FfsVolume::add_file(const std::string& path, const std::vector<uint8_t>& da
   if (find_in(dir.block, name)) return false;
 
   const uint32_t header = allocate();
+  Block file{};
+  store_data(file, header, data, date);
+  put(file, 80, protection);
+  put_string(file, kOffComment, comment, 79);
+  put_string(file, kOffName, name, 30);
+  link(dir.block, header, file, name);
+  return true;
+}
+
+void FfsVolume::replace_file(const Entry& file, const std::vector<uint8_t>& data, std::array<uint32_t, 3> date) {
+  if (!file || file.is_dir) throw FfsError("not a file");
+  std::vector<uint32_t> old;
+  Block header = load_header(file.block);
+  Block h = header;
+  for (uint32_t left = (file.size + 511) / 512;;) {
+    for (int i = 0; i < kHashSize && left != 0; ++i, --left) old.push_back(get(h, 77 - i));
+    const uint32_t next = get(h, 126);
+    if (next == 0) break;
+    if (old.size() > blocks_) throw FfsError("damaged file");
+    old.push_back(next);
+    h = load_header(next);
+  }
+  store_data(header, file.block, data, date);
+  store_header(file.block, header);
+  retired_.insert(retired_.end(), old.begin(), old.end());
+}
+
+// The data of a file in new blocks, with their list in its header and as many more as it needs.
+void FfsVolume::store_data(Block& header, uint32_t block, const std::vector<uint8_t>& data,
+                           std::array<uint32_t, 3> date) {
   std::vector<uint32_t> blocks((data.size() + 511) / 512);
   for (size_t i = 0; i < blocks.size(); ++i) {
     blocks[i] = allocate();
@@ -315,41 +345,55 @@ bool FfsVolume::add_file(const std::string& path, const std::vector<uint8_t>& da
                 b.begin());
     staged_[blocks[i]] = b;
   }
-
-  Block file{};
-  uint32_t at = header;
-  Block h{};
+  uint32_t at = block;
+  Block extension{};
   for (size_t done = 0;;) {
+    Block& h = at == block ? header : extension;
     const size_t n = std::min<size_t>(kHashSize, blocks.size() - done);
-    put(h, 0, at == header ? kTypeHeader : kTypeList);
+    put(h, 0, at == block ? kTypeHeader : kTypeList);
     put(h, 1, at);
     put(h, 2, static_cast<uint32_t>(n));
-    for (size_t i = 0; i < n; ++i) put(h, 77 - static_cast<int>(i), blocks[done + i]);
+    for (size_t i = 0; i < kHashSize; ++i) put(h, 77 - static_cast<int>(i), i < n ? blocks[done + i] : 0);
     put(h, 127, kSecFile);
     done += n;
     const uint32_t next = done < blocks.size() ? allocate() : 0;
     put(h, 126, next);
-    if (at == header) {
-      file = h;
-    } else {
-      put(h, 125, header);
+    if (at != block) {
+      put(h, 125, block);
       store_header(at, h);
     }
     if (next == 0) break;
     at = next;
-    h = Block{};
+    extension = Block{};
   }
-  if (!blocks.empty()) put(file, 4, blocks[0]);
-  put(file, 80, protection);
-  put(file, 81, static_cast<uint32_t>(data.size()));
-  put_string(file, kOffComment, comment, 79);
-  for (int i = 0; i < 3; ++i) put(file, 105 + i, date[static_cast<size_t>(i)]);
-  put_string(file, kOffName, name, 30);
-  link(dir.block, header, file, name);
-  return true;
+  put(header, 4, blocks.empty() ? 0 : blocks[0]);
+  put(header, 81, static_cast<uint32_t>(data.size()));
+  for (int i = 0; i < 3; ++i) put(header, 105 + i, date[static_cast<size_t>(i)]);
+}
+
+void FfsVolume::release(uint32_t block) {
+  load_bitmap();
+  if (block < reserved_ || block >= blocks_) throw FfsError("damaged file");
+  const uint32_t bit = block - reserved_;
+  const uint32_t key = bitmap_keys_[bit / kBitsPerBitmapBlock];
+  Block page = load(key);
+  if (sum(page) != 0) throw FfsError("damaged bitmap");
+  const int word = 1 + static_cast<int>(bit % kBitsPerBitmapBlock / 32);
+  put(page, word, get(page, word) | 1u << (bit % 32));
+  put(page, 0, 0);
+  put(page, 0, 0u - sum(page));
+  staged_[key] = page;
+  dirty_bitmap_.insert(key);
 }
 
 void FfsVolume::commit() {
+  write_staged();
+  for (const uint32_t block : retired_) release(block);
+  retired_.clear();
+  write_staged();
+}
+
+void FfsVolume::write_staged() {
   if (staged_.empty()) return;
   std::fstream out(path_, std::ios::binary | std::ios::in | std::ios::out);
   if (!out) throw FfsError("the image is write protected");

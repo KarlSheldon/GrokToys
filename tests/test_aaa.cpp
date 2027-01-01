@@ -7,6 +7,7 @@
 #include "a500/machine.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -140,6 +141,42 @@ static void test_disk_patch() {
     expect(demo == a500::aaa_boing_demo() && be32(demo, 0) == 0x3F3u, "the Boing demo is on the disk");
     expect(icon == a500::aaa_boing_demo_icon() && be32(icon, 0) == 0xE3100001u, "with its icon");
   }
+  {
+    // Contents replaced, longer and shorter: the rest of the disk stays, and no block is lost.
+    const auto free_bits = [&] {
+      uint32_t n = 0;
+      const auto all = image();
+      size_t start = 0, pages = 0;  // of the partition, and its first bitmap block in the partition
+      for (size_t b = 0; b + 512 <= all.size(); b += 512) {
+        const std::vector<uint8_t> blk(all.begin() + static_cast<std::ptrdiff_t>(b), all.begin() + static_cast<std::ptrdiff_t>(b + 512));
+        if (be32(blk, 0) != 2) continue;
+        if (be32(blk, 508) == 1) pages = be32(blk, 316);
+        else if (be32(blk, 508) == 2) start = b / 512 - be32(blk, 4);
+      }
+      if (start != 0 && pages != 0) {
+        const size_t page = (start + pages) * 512;
+        for (size_t i = page + 4; i < page + 512; ++i) n += static_cast<uint32_t>(std::popcount(static_cast<uint8_t>(all[i])));
+      }
+      expect(n != 0, "the bitmap of the test disk is found");
+      return n;
+    };
+    const auto before = image();
+    std::vector<uint8_t> longer(big.begin(), big.end());
+    longer.insert(longer.end(), big.begin(), big.end());
+    const uint32_t free_before = free_bits();
+    for (const auto& next : {longer, bytes("short"), big}) {
+      a500::FfsVolume v(hdf, 0);
+      v.replace_file(v.find("C/IPrefs"), next, {9, 8, 7});
+      v.commit();
+      a500::FfsVolume again(hdf, 0);
+      const auto f = again.find("C/IPrefs");
+      expect(again.read(f) == next && f.date[0] == 9, "replaced contents read back");
+      expect(again.read(again.find("AAABoing")) == a500::aaa_boing_demo() && again.find("C/AAAScreenModes"),
+             "other files are untouched");
+    }
+    expect(free_bits() == free_before, "the blocks of the old contents are free again");
+    std::ofstream(hdf, std::ios::binary).write(before.data(), static_cast<std::streamsize>(before.size()));
+  }
   const auto done = image();
   expect(!a500::patch_workbench_disk_for_aaa(hdf).applied && image() == done, "setup runs only once");
 
@@ -214,6 +251,12 @@ static void test_planar_mode(a500::Machine& mac) {
   for (int y = 0; y < 600; ++y) straight = straight && px(400, y) == 0xFF0000u && px(399, y) == 0 && px(401, y) == 0;
   expect(straight, "a vertical line is straight on every row");
 
+  write32(mac, C + 0xC04, 0x00123456u);  // entry 1 of the 24-bit palette
+  write32(mac, C + 0x504, (7u << 8) | 0x800u | 2u);
+  mac.aaa_chipset().end_of_frame();
+  expect(px(400, 300) == 0x123456u, "bitplanes can use the AAA palette");
+  write32(mac, C + 0x504, (7u << 8) | 2u);
+
   write32(mac, C + 0x3D4, (37u << 16) | 150u);
   mac.aaa_chipset().end_of_frame();
   expect(px(363, 0) == 0xFF0000u && px(794, 549) == 0x00FF00u, "the display scrolls over a larger bitmap");
@@ -248,7 +291,7 @@ static void test_scroll_and_sprites(a500::Machine& mac) {
   constexpr int kW = 64, kH = 16, kShownW = 320, kShownH = 200;  // bitmap and display
   constexpr uint32_t kPlane = 0x4000u, kColours[2] = {0x102030u, 0xFF8040u};
   const auto on = [](int x, int y) { return x / 4 == y / 4; };  // whole PACKLUT cells
-  expect((aaa.read32(0x484) & 3u) == 3u, "AAAFEATURES reports line scroll, sprites and Mary DMA");
+  expect(aaa.read32(0x484) == 7u, "AAAFEATURES reports line scroll, sprites, Mary DMA, her eight voices and CLUT bitplanes");
   aaa.write32(0xC00, kColours[0]);
   aaa.write32(0xC04, kColours[1]);
   for (int i = 0; i < 8; ++i) write32(mac, kSprite + i * 4u, 0x02000202u);       // 4x8, colour 0 is transparent
@@ -346,6 +389,26 @@ static void test_mary_dma(a500::Machine& mac) {
     ok = ok && pcm[i * 2] == 0 && pcm[i * 2 + 1] == want;
   }
   expect(ok, "Mary plays a 16-bit sample once at its own rate and volume, on the right only");
+  aaa.write32(0x4CC, 0);
+
+  // Voices 0-3 have the same registers at $700, and do not disturb the others.
+  aaa.write32(0x730, first);  // voice 2
+  aaa.write32(0x734, 4);
+  aaa.write32(0x738, 80);
+  aaa.write32(0x73C, 64);
+  aaa.write32(0x744, 0x7);  // on, 16-bit, left
+  aaa.write32(0x4B8, first);
+  aaa.write32(0x4C0, 80);
+  aaa.write32(0x4C4, 64);
+  aaa.write32(0x4CC, 0xB);
+  const auto both = run(8);
+  ok = true;
+  for (size_t i = 0; i < 8; ++i) {
+    const int want = static_cast<int>(i % 4 + 1) * 0x1000;
+    ok = ok && both[i * 2] == want && both[i * 2 + 1] == want;
+  }
+  expect(ok, "a lower and an upper voice of Mary play together");
+  aaa.write32(0x744, 0);
   aaa.write32(0x4CC, 0);
 }
 

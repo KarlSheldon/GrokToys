@@ -46,6 +46,9 @@ class FfsVolume {
   void make_dir(const std::string& path);
   bool add_file(const std::string& path, const std::vector<uint8_t>& data, uint32_t protection,
                 std::array<uint32_t, 3> date, const std::string& comment = {});
+  // New contents for an existing file, which keeps its name, comment and protection.
+  // The old blocks become free only after commit() has written everything else.
+  void replace_file(const Entry& file, const std::vector<uint8_t>& data, std::array<uint32_t, 3> date);
 
   bool bitmap_valid();
   // Write new blocks first, then the bitmap, then the directories that refer to
@@ -68,6 +71,7 @@ class FfsVolume {
   std::map<uint32_t, Block> staged_;
   std::set<uint32_t> fresh_;
   std::set<uint32_t> dirty_bitmap_;
+  std::vector<uint32_t> retired_;
 
   Block load(uint32_t block);
   Block load_header(uint32_t block);
@@ -79,6 +83,9 @@ class FfsVolume {
   uint32_t bucket(const std::string& name) const;
   void load_bitmap();
   uint32_t allocate();
+  void release(uint32_t block);
+  void store_data(Block& header, uint32_t block, const std::vector<uint8_t>& data, std::array<uint32_t, 3> date);
+  void write_staged();
   void link(uint32_t dir, uint32_t block, Block header, const std::string& name);
 };
 

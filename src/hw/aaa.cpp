@@ -79,7 +79,7 @@ uint32_t AaaChipset::read32(uint32_t off12) {
     return clut_[(off12 - 0xC00u) >> 2];
   }
   if (off12 == 0x400u) return 0x00000011u;  // RAM bank attributes: VRAM present
-  if (off12 == 0x484u) return 0x00000003u;  // AAAFEATURES: 1 = line scroll and sprites, 2 = Mary sample DMA
+  if (off12 == 0x484u) return 0x00000007u;  // AAAFEATURES: 1 = line scroll and sprites, 2 = Mary sample DMA, 4 = 8 voices, CLUT planar
   if (off12 == 0x488u) return 0x00000AAAu;  // MONITORID: AAA
   if (off12 >= 0x200u && off12 < 0x800u) {
     return lreg_[(off12 - 0x200u) >> 2];
@@ -106,10 +106,13 @@ void AaaChipset::write32(uint32_t off12, uint32_t value) {
   if (off12 >= 0x5D8u && off12 <= 0x5FCu) {
     bpl_pt_[6 + ((off12 - 0x5D8u) >> 2)] = value;
   }
-  if (off12 >= 0x4A0u && off12 <= 0x4FCu) {
-    const int ch = 4 + static_cast<int>((off12 - 0x4A0u) / 0x18u);
-    const uint32_t sub = (off12 - 0x4A0u) % 0x18u;
-    if (ch >= 4 && ch < 8) {
+  // Mary's 16-bit voices: 4-7 from $4A0, 0-3 from $700. The Paula channels are separate.
+  const bool upper_voices = off12 >= 0x4A0u && off12 <= 0x4FCu;
+  if (upper_voices || (off12 >= 0x700u && off12 <= 0x75Cu)) {
+    const uint32_t bank = upper_voices ? 0x4A0u : 0x700u;
+    const int ch = (upper_voices ? 4 : 0) + static_cast<int>((off12 - bank) / 0x18u);
+    const uint32_t sub = (off12 - bank) % 0x18u;
+    {
       if (sub == 0x00) aud_lc_[ch] = value;
       else if (sub == 0x04) aud_len_[ch] = static_cast<uint16_t>(value);
       else if (sub == 0x08) aud_per_[ch] = static_cast<uint16_t>(value ? value : 1);
@@ -273,7 +276,7 @@ void AaaChipset::render_frame() {
   }
   uint32_t pal[256];
   for (int i = 0; i < 256; ++i) {
-    pal[i] = mode_ == 7 ? m_.chipset().palette_rgb(i) & 0x00FFFFFFu : clut_rgb(i);
+    pal[i] = mode_ == 7 && !(con & 0x0800u) ? m_.chipset().palette_rgb(i) & 0x00FFFFFFu : clut_rgb(i);
   }
   const uint32_t scroll = scrolled ? reg(0x3D4) : 0;
   const uint32_t back = scrolled ? pal[0] : 0;
@@ -388,7 +391,7 @@ void AaaChipset::draw_pointer() {
 
 void AaaChipset::color_clock() {
   if (!mary_audio_) return;
-  for (int ch = 4; ch < 8; ++ch) {
+  for (int ch = 0; ch < 8; ++ch) {
     if ((aud_ctl_[ch] & 1u) == 0) continue;
     if (--aud_cnt_[ch] > 0) continue;
     aud_cnt_[ch] = aud_per_[ch] ? aud_per_[ch] : 64;
@@ -407,7 +410,7 @@ void AaaChipset::color_clock() {
   mary_div_ = 0;
   int left = 0;
   int right = 0;
-  for (int ch = 4; ch < 8; ++ch) {
+  for (int ch = 0; ch < 8; ++ch) {
     if ((aud_ctl_[ch] & 1u) == 0) continue;
     const int vol = aud_vol_[ch] ? aud_vol_[ch] : 64;
     const int s = (static_cast<int>(aud_sample_[ch]) * vol) / 64;

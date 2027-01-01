@@ -76,9 +76,35 @@ void patch_volume(FfsVolume& vol, AaaDiskReport& report) {
   report.message = "Workbench disk set up: " + std::to_string(report.added.size()) + " files added";
 }
 
+// An earlier version of the demo that is still as the emulator wrote it becomes the current one.
+void update_demo(FfsVolume& vol, AaaDiskReport& report) {
+  struct Known {
+    uint32_t size;
+    uint64_t fnv1a;
+  };
+  static constexpr Known kEarlier[] = {{108584, 0x01153225903ABD1Full}};  // one backdrop, no music
+  const auto file = vol.find("AAABoing");
+  for (const Known& known : kEarlier) {
+    if (!file || file.is_dir || file.size != known.size) continue;
+    uint64_t hash = 0xCBF29CE484222325ull;
+    for (const uint8_t b : vol.read(file)) hash = (hash ^ b) * 0x100000001B3ull;
+    if (hash != known.fnv1a) continue;
+    vol.replace_file(file, aaa_boing_demo(), amiga_now());
+    vol.commit();
+    report.added.push_back("AAABoing");
+    report.applied = true;
+    report.message += "; AAABoing demo updated";
+    return;
+  }
+}
+
 // The demo has its own marker, so disks that an earlier version set up get it too.
 void add_demo(FfsVolume& vol, AaaDiskReport& report) {
-  if (vol.find(kDemoMarker) || !vol.bitmap_valid()) return;
+  if (!vol.bitmap_valid()) return;
+  if (vol.find(kDemoMarker)) {
+    update_demo(vol, report);
+    return;
+  }
   const auto now = amiga_now();
   std::vector<std::string> added;
   if (vol.add_file("AAABoing", aaa_boing_demo(), 0, now)) added.push_back("AAABoing");

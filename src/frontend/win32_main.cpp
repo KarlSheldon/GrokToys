@@ -2047,7 +2047,8 @@ void rebuild() {
     // First launch: also leave copies of the AAA tools and the readme on the PC side.
     const std::filesystem::path patches = exe_dir() / "media" / "patches";
     std::error_code ec;
-    if (!std::filesystem::exists(patches / "AAABoing", ec)) a500::write_aaa_os_patches(patches.string());
+    const auto size = std::filesystem::file_size(patches / "AAABoing", ec);
+    if (ec || size != a500::aaa_boing_demo().size()) a500::write_aaa_os_patches(patches.string());
   }
   if (g_mac->rtg().enabled() && g_cfg.rtg_card == 0) {
     g_cfg.rtg_card = g_mac->rtg().card_id();

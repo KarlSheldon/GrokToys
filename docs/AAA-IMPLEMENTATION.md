@@ -9,7 +9,7 @@ AAA silicon never reached a finished production stepping. Behaviour not fixed in
 - Andrea: Chip RAM window up to 16 MB, DMA, blitter/copper compatibility through the classic custom-chip block
 - Linda: dual line buffers used when an AAA display mode is active
 - Monica: 256-entry 25-bit CLUT at `$DFFC00`, HAM10, half-chunky, 16-bit chunky, 24-bit hybrid, PACKLUT
-- Mary: Paula-compatible channels 0-3 on the classic audio path, plus 16-bit channels 4-7
+- Mary: Paula-compatible channels 0-3 on the classic audio path, plus eight 16-bit voices
 
 ## Register map
 
@@ -44,12 +44,13 @@ The classic chipset needed these parts for the ECS/AGA monitor drivers: beam cou
 
 ## Scrolling, sprites and Mary DMA
 
-These are also additions of this project. AAAFEATURES (`$DFF484`, read only) has bit 0 set for line scroll and sprites and bit 1 for Mary sample DMA.
+These are also additions of this project. AAAFEATURES (`$DFF484`, read only) has bit 0 set for line scroll and sprites bit 1 for Mary sample DMA, and bit 2 for Mary voices 0-3 and the CLUT for bitplanes.
 
 BPLCON (`$DFF504`) has the display mode in bits 8-10, the number of planes in bits 0-4, and:
 
 | Bit | Effect |
 | --- | --- |
+| 11 | bitplanes (mode 7) take their colours from the AAA CLUT, not from the classic palette |
 | 12 | use BPLSTRIDE, BPLSCROLL and BPLSIZE in this mode (mode 7 always does) |
 | 13 | wrap around horizontally at the width of the bitmap |
 | 14 | show the Monica sprites |
@@ -64,7 +65,7 @@ BPLCON (`$DFF504`) has the display mode in bits 8-10, the number of planes in bi
 | `+12` | SPRxSTRIDE | bytes from one row to the next, 0 for the width |
 | `$DFF680` | SPRCPT | DMA address of the 256 longword colours of the sprites; bit 24 darkens what is behind |
 
-Sprite 0 is in front. Mary channels 4-7 start at `$DFF4A0 + (channel-4)*$18`:
+Sprite 0 is in front. Mary has eight 16-bit voices. Voices 4-7 start at `$DFF4A0 + (voice-4)*$18` and voices 0-3 at `$DFF700 + voice*$18`. They are separate from the four Paula channels:
 
 | Offset | Contents |
 | --- | --- |
@@ -78,12 +79,13 @@ As in Paula, a channel takes its address and length when it is switched on and a
 
 ## AAABoing
 
-The source is in `guest/boing`. `guest/build.sh` builds the program and its icon into `src/host/aaa_boing_demo.inc`, and `patch_workbench_disk_for_aaa` adds them to the Workbench disk.
+The source is in `guest/boing`. `guest/build.sh` builds the program and its icon into `src/host/aaa_boing_demo.inc`, and `patch_workbench_disk_for_aaa` adds them to the Workbench disk. The backdrops are in `backdrops.h` and the tunes in `music.h`; both are drawn and played from code. An unchanged earlier version of the demo on the disk is replaced (`update_demo`); add the size and FNV-1a hash of each released version there.
 
 The CPU cannot redraw a large display for every frame, so the chips do the motion:
 
 - Each picture is drawn once. BPLLINE gives every band of the landscape and every floor row its own speed. The lines that come towards the viewer are spare bitmap rows that the table selects.
 - The ball is a sprite. It turns by cycling its colours, like the original.
+- Trees, fish and planets are sprites as well, two in front of the ball and three behind it.
 - The bounce is a 16-bit sample that already contains its echoes, which alternate between left and right.
 
 All of that runs in a vertical blank server while the main program draws the next mode into a second buffer. The demo uses the Chip RAM above 2 MB, at `$80000000`, which AmigaOS does not manage.

@@ -47,6 +47,66 @@ snd *= np.minimum(1, t * 900) * np.minimum(1, (t[-1] - t) * 30)
 snd = np.tanh(snd * 1.3)
 put("SOUND", words(snd / np.abs(snd).max() * 17000))
 
+# The instruments of the music, 16 bits. Every one has a tone of 64 samples a cycle, so one
+# table of periods serves all of them; the two basses have 128.
+
+
+def cycle(n, harmonics):  # [(harmonic, level)], without any that would fold back
+    x = np.arange(n) / n
+    w = sum(a * np.sin(2 * np.pi * h * x + p) for h, a, p in harmonics)
+    return w / np.abs(w).max()
+
+
+def pulse(width, top):
+    return [(h, np.sin(np.pi * h * width) / h, np.pi / 2) for h in range(1, top)]
+
+
+waves = (
+    cycle(128, [(h, 1 / h * np.exp(-h / 9), 0) for h in range(1, 30)]),                    # SAWBASS
+    cycle(128, [(1, 1, 0), (2, .35, .5), (3, .12, 1), (4, .05, 0)]),                       # ROUNDBASS
+    cycle(64, pulse(.22, 20)),                                                             # PULSE
+    cycle(64, pulse(.5, 16)),                                                              # SQUARE
+    cycle(64, [(1, 1, 0), (2, .12, 1), (3, .08, 0)]),                                      # SOFT
+    cycle(64, [(1, 1, 0), (2, .7, .4), (3, .35, .9), (4, .3, 2), (6, .18, 1), (8, .12, 0)]),  # ORGAN
+    cycle(64, [(h, 1 / h * np.exp(-h / 14), h * .3) for h in range(1, 24)]),               # SYNTH
+    cycle(64, [(1, 1, 0), (2, .28, .3), (3, .1, 1.2), (4, .03, 2)]),                       # FLUTE
+    cycle(64, [(h, h ** -.85 * np.exp(-h / 11), h * h * .7) for h in range(1, 20)]),       # STRINGS
+)
+put("WAVES", b"".join(words(np.tile(w, 128 // len(w)) * 10000) for w in waves))
+
+TONE = RATE / 64
+t = np.arange(int(RATE * .75)) / RATE
+harp, line = np.zeros(len(t)), np.convolve(rng.standard_normal(64), [.25, .5, .25], "same")  # a plucked string
+line -= line.mean()
+for i in range(len(t)):
+    harp[i] = line[i % 64]
+    line[i % 64] = .996 * (.5 * line[i % 64] + .5 * line[(i + 1) % 64])
+fade = np.minimum(1, (t[-1] - t) * 12)
+put("HARP", words(harp / np.abs(harp).max() * fade * 11000))
+t = np.arange(int(RATE * .6)) / RATE
+bell = sum(a * np.sin(2 * np.pi * TONE * h * t) * np.exp(-t * d) for h, a, d in
+           ((1, 1, 4.5), (2, .15, 9), (3.98, .5, 16), (9.1, .22, 34), (6.3, .08, 20)))
+put("BELL", words(bell / np.abs(bell).max() * np.minimum(1, t * 1500) * np.minimum(1, (t[-1] - t) * 12) * 11000))
+
+
+def drum(name, seconds, make):
+    t = np.arange(int(RATE * seconds) // 2 * 2) / RATE
+    w = make(t) * np.minimum(1, (t[-1] - t) * 60)
+    put(name, words(w / np.abs(w).max() * 12500))
+
+
+def sweep(t, low, high, speed):
+    return np.sin(2 * np.pi * np.cumsum(low + high * np.exp(-t * speed)) / RATE)
+
+
+hiss = rng.standard_normal(RATE)
+high = np.diff(hiss, 2, append=[0, 0])
+drum("KICK", .24, lambda t: sweep(t, 46, 190, 34) * np.exp(-t * 13) + .25 * hiss[:len(t)] * np.exp(-t * 260))
+drum("SNARE", .2, lambda t: .7 * sweep(t, 180, 90, 40) * np.exp(-t * 22) + .55 * hiss[:len(t)] * np.exp(-t * 19))
+drum("HAT", .06, lambda t: high[:len(t)] * np.exp(-t * 75))
+drum("TOM", .28, lambda t: sweep(t, 92, 90, 15) * np.exp(-t * 10) + .1 * hiss[:len(t)] * np.exp(-t * 90))
+put("MUSIC_END", b"")
+
 sizes = []
 for h in (16, 32, 48, 64):
     size = h
