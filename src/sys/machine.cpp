@@ -5675,7 +5675,7 @@ std::string Machine::cpu_label() const {
       s = mname + " + RCS X-Calibur: MC68040 @ " + std::to_string(cfg_.a4000_accel_mhz) + " MHz + " +
           std::to_string(cfg_.a4000_accel_ram_mb) + " MB 64-bit Burst RAM";
     } else if (cfg_.aaa && cfg_.cpu64) {
-      s = "A4000 (AAA/Nyx): 68060-64 (" + std::to_string(cfg_.a4000_ram_mb) + " MB Fast)";
+      s = "A4000 (AAA/Nyx): 68060-64 (" + std::to_string(cfg_.a4000_ram_mb + cfg_.z3_ram_mb) + " MB Fast)";
     } else if (cfg_.a4000 >= 2) {
       s = mname + (cfg_.aaa ? " (AAA/Nyx)" : " (AGA)") + ": MC68040 (MMU/FPU) @ 25 MHz (" + std::to_string(cfg_.a4000_ram_mb) + " MB Fast)";
     } else {
