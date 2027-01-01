@@ -131,24 +131,10 @@ class Bus {
   // 68060-64 extended 64-bit memory & data-path bus (4 GB+ CPU Fast RAM at 0x00000001_00000000).
   virtual uint64_t fast64_base() const { return 0; }
   virtual uint64_t fast64_size() const { return 0; }
-  virtual uint64_t read64_ext(uint64_t addr) {
-    if (addr <= 0xFFFFFFF8ull) {
-      const uint32_t a = static_cast<uint32_t>(addr);
-      const uint32_t hi = (static_cast<uint32_t>(read16(a)) << 16) | read16(a + 2);
-      const uint32_t lo = (static_cast<uint32_t>(read16(a + 4)) << 16) | read16(a + 6);
-      return (static_cast<uint64_t>(hi) << 32) | lo;
-    }
-    return 0;
-  }
-  virtual void write64_ext(uint64_t addr, uint64_t value) {
-    if (addr <= 0xFFFFFFF8ull) {
-      const uint32_t a = static_cast<uint32_t>(addr);
-      write16(a, static_cast<uint16_t>(value >> 48));
-      write16(a + 2, static_cast<uint16_t>(value >> 32));
-      write16(a + 4, static_cast<uint16_t>(value >> 16));
-      write16(a + 6, static_cast<uint16_t>(value));
-    }
-  }
+  // Host memory behind bytes of the RAM above 4 GB, or null when any of them lies outside it.
+  virtual uint8_t* fast64_ptr(uint64_t /*addr*/, uint64_t /*bytes*/) { return nullptr; }
+  // Where the part of it starts that is not also visible below 4 GB, where the OS uses it.
+  virtual uint64_t fast64_private_base() const { return 0; }
 };
 
 }  // namespace a500

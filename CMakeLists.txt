@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(a500core
   src/cpu/m68k.cpp
+  src/cpu/m68k_ext64.cpp
   src/hw/cia.cpp
   src/hw/chipset.cpp
   src/hw/aaa.cpp
@@ -26,7 +27,12 @@ add_library(a500core
   src/host/disk_image.cpp
   src/host/rom_file.cpp
   src/host/gzip.cpp
+  src/host/hdz_image.cpp
   src/host/aaa_patch.cpp
+  src/host/aaa_boing_demo.cpp
+  src/host/aaa_disk_patch.cpp
+  src/host/disk_tools_patch.cpp
+  src/host/ffs_volume.cpp
 )
 target_include_directories(a500core PUBLIC include)
 if(MSVC)
@@ -39,6 +45,12 @@ endif()
 add_executable(a500cpu tests/test_cpu.cpp)
 target_link_libraries(a500cpu PRIVATE a500core)
 
+# The 64-bit instructions, checked against the compiler's 128-bit integers, which MSVC lacks.
+if(NOT MSVC)
+  add_executable(ext64_tests tests/test_ext64.cpp)
+  target_link_libraries(ext64_tests PRIVATE a500core)
+  add_test(NAME ext64 COMMAND ext64_tests)
+endif()
 add_executable(a500sys tests/test_system.cpp)
 target_link_libraries(a500sys PRIVATE a500core)
 

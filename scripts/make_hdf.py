@@ -42,7 +42,7 @@ def ofs_block(words):
 
 
 def main():
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else "disks/aros-wb.hdf")
+    out = Path(sys.argv[1] if len(sys.argv) > 1 else "disks/test.hdf")
     img = bytearray(SECTORS * 512)
     # RigidDiskBlock
     rdb = [0] * 128
@@ -109,7 +109,7 @@ def main():
     # directory "S" and file
     dir_block = 2 + bm_count
     file_block = dir_block + 1
-    text = b'Echo "AROS"\n'
+    text = b'Echo "Test"\n'
     data_blocks = []
     # 488 bytes per OFS data block
     payload = text
@@ -191,7 +191,7 @@ def main():
     for i, b in enumerate(bm_blocks):
         rw[79 + i] = b
     rraw = bytearray(ofs_block(rw))
-    rname = b"AROS"
+    rname = b"Test"
     rraw[432] = len(rname)
     rraw[433 : 433 + len(rname)] = rname
     rw = list(struct.unpack(">128I", rraw))

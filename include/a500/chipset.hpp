@@ -74,9 +74,23 @@ class Chipset {
   uint8_t bplam() const { return bplam_; }
   int bpl_fetch_words() const { return bpl_fetch_words_; }
   uint16_t custom_reg16(int off) const { return r_[(off & 0x1FE) >> 1]; }
-  uint32_t cop1lc() const { return ((static_cast<uint32_t>(r_[0x080 >> 1]) << 16) | r_[0x082 >> 1]) & 0x1FFFFEu; }
-  uint32_t cop2lc() const { return ((static_cast<uint32_t>(r_[0x084 >> 1]) << 16) | r_[0x086 >> 1]) & 0x1FFFFEu; }
+  uint32_t cop1lc() const { return ((static_cast<uint32_t>(r_[0x080 >> 1]) << 16) | r_[0x082 >> 1]) & chip_mask_; }
+  uint32_t cop2lc() const { return ((static_cast<uint32_t>(r_[0x084 >> 1]) << 16) | r_[0x086 >> 1]) & chip_mask_; }
   uint32_t cop_pc() const { return cop_pc_; }
+
+  // The mouse pointer (sprite 0) as the copper list set it up for this frame,
+  // for a display chip that scans the same screen out at another size.
+  struct PointerImage {
+    int w = 0, h = 0;              // in sprite pixels; 0 when there is no pointer
+    int shres_per_px = 4;          // width of one sprite pixel
+    int screen_shres_per_px = 2;   // width of one bitplane pixel
+    int lines_per_row = 1;         // screen rows covered by one sprite row
+    int x = 0, y = 0;              // from the top left of the display window, in screen pixels
+    uint32_t data = 0;             // Chip RAM address of the first image row
+    int words = 1;                 // words per plane in a row
+    uint32_t colour[4]{};
+  };
+  PointerImage pointer_image() const;
 
   void set_key(uint8_t raw, bool down);
 
@@ -126,7 +140,6 @@ class Chipset {
   int ddf_fetch_stop_ = 0;
   int ddf_eff_stop_ = 0;
   bool varbeam_ = false;
-  bool loldis_ = false;
   int htotal_ccks_ = 227;
   int vtotal_short_ = 312;
   int vtotal_long_ = 313;
@@ -152,9 +165,12 @@ class Chipset {
   uint16_t ham_hold_ = 0;
   uint32_t ham24_hold_ = 0;
   uint8_t active_spr_mask_ = 0;
+  uint16_t ersy_vhpos_ = 0;  // beam position when BPLCON0 ERSY was switched on
+  uint32_t spr0_list_ = 0;  // SPR0PT as last written, before sprite DMA advances it
 
   // Copper state
   uint32_t cop_pc_ = 0;
+  uint32_t chip_mask_ = 0x1FFFFEu;  // for the copper and audio pointers: 2 MB, 16 MB with AAA
   bool cop_wait_ = true;
   bool cop_halted_ = false;
   uint16_t cop_wait_pos_ = 0;
@@ -169,6 +185,7 @@ class Chipset {
   struct Sprite {
     uint32_t ptr = 0;
     int vstart = 0, vstop = 0, hstart_shres = 0;
+    bool scan_double = false;
     uint16_t data = 0, datb = 0;
     uint64_t data64 = 0, datb64 = 0;
     int width_px = 16;

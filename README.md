@@ -6,7 +6,7 @@ This tree is a separate project. It is not Ai-Amiga.
 
 ## Machine
 
-- CPU: MC68060, full MMU and FPU, plus 68060-64 opcodes (`$4E7C`/`$4E7D` escape)
+- CPU: MC68060, full MMU and FPU, plus the 64-bit instructions of the [68060-64](docs/M68060-64.md)
 - Chipset: Andrea, Linda, Monica, Mary (AAA), with ECS/AGA-compatible boot registers
 - RAM: 16 MB Chip, 16 MB motherboard Fast, up to 4 GB Zorro III / CPU Fast
 - Storage: A4091 SCSI, DF0/DF1, `.adf` `.adz` `.hdf` `.hdz`
@@ -28,7 +28,89 @@ Kickstart and Workbench images are not included. Point the emulator at your own 
 - Kickstart 3.1 A4000
 - Workbench 3.1 Install / Workbench / Extras / Storage / Locale / Fonts ADFs
 
-The emulator patches a loaded Kickstart in memory for AAA chip IDs. Guest helper files are written to `media/patches`.
+## Workbench screen modes
+
+The standard Workbench ScreenMode preferences list every native mode:
+
+- ECS/AGA: PAL, NTSC, DblPAL, DblNTSC, Multiscan, Euro36, Euro72, Super72
+- AAA/Nyx: `NYX:320x256` up to `NYX:1280x1024`, 2 to 256 colours
+
+No setup is needed. Starting the emulator does two things:
+
+1. Every start: a module with the screen modes, the memory set-up and 64-bit disk access is added to the Kickstart 3.x image in memory. The ROM file is not changed.
+2. First start only: the Workbench 3.1 hard disk image is set up. The monitor drivers in `Storage/Monitors` are copied to `Devs/Monitors`, and `68060.library`, the AAA tools and an IControl preferences file are added if they are missing. Your files are never replaced; only unchanged files of this emulator, and the three disk programs named [below](#large-hard-disks), are brought up to date at later starts. `S/AAA-FirstLaunch` on that disk lists what was added; delete it to run the setup again.
+
+The IControl file turns Mode Promotion off, because AmigaOS otherwise moves default PAL screens to DblPAL. Turn it on in Prefs/IControl if you want that.
+
+Nyx screens are ordinary Workbench screens in the first 2 MB of Chip RAM: 1280x1024 in 256 colours takes 1.3 MB of it. HAM10, chunky and 24-bit AAA modes are not listed, because Workbench cannot draw in them.
+
+Set `aaa_modes_patch=0` in `a500-roms.ini` (and in the default snapshot, if you saved one) to turn all of this off. Copies of the AAA tools are written to `media/patches`.
+
+## Memory
+
+With the patched Kickstart, AmigaOS uses far more of the memory. With 4 GB Fast RAM set, Workbench has about 1.86 GB of Fast RAM and all 16 MB of Chip RAM. That is close to the most that Amiga software can handle, because much of it cannot use addresses above 2 GB.
+
+The other 2.25 GB is for programs made for the 68060-64. They get it from `AllocMem64` in `68060.library`. The instructions and the library are described in [docs/M68060-64.md](docs/M68060-64.md).
+
+## Large hard disks
+
+The A4091 SCSI disk can use partitions anywhere on a disk larger than 4 GB. At each start the emulator patches, in memory, the SCSI driver and the filesystem (FFS) of the Kickstart ROM. They then use 64-bit addresses, and the driver moves data directly to and from the disk image, which is also more than twice as fast for large files.
+
+- Workbench's disk windows show the right free space. On the Workbench disk, `HDToolBox`, `Format` and `Info` are changed to show and format large partitions correctly. This happens only if they are exactly the Workbench 3.1 versions.
+- New partitions: use HDToolBox, then `Format` with `Quick Format`. A full format writes every block and takes long on a large partition.
+- With 512-byte blocks a partition can have at most 133 GB. Above that, set a larger block size in HDToolBox.
+- SCSI is the better choice for large disks. The A4000's IDE port holds the whole image in memory and moves two bytes at a time.
+- **Do not use a partition beyond 4 GB without these patches** (`aaa_modes_patch=0`, another emulator, or an earlier version of this one). An unpatched system starts again at the beginning of the disk and destroys the Workbench partition. `scripts/make_aaa_disk.py` therefore marks such partitions "do not mount", and only the patched system ignores the mark.
+
+## Compressed hard disks (.hdz)
+
+An `.hdz` is a gzipped `.hdf`. It works wherever a hard disk does: IDE and SCSI, the menus, drag and drop, and `media/aaa_wb31_100gb.hdz`.
+
+- At the first start the emulator checks it and unpacks it to `<name>.hdz.unpacked.hdf` in the same folder. Empty space on the disk takes no room on most drives.
+- The Amiga's changes stay in that working disk. The `.hdz` is never written, so it is also a backup: to start again from it, delete the working disk.
+- If you put another `.hdz` in its place, the old working disk is kept as `<name>.hdz.unpacked.old-1.hdf`.
+- With a ROM and a hard disk in place, the emulator starts straight into Workbench. If `media` holds both `aaa_wb31_100gb.hdz` and `.hdf`, it takes the `.hdz`.
+
+## AAABoing demo
+
+`AAABoing` on the Workbench disk is the 1984 Boing ball for the AAA/Nyx chipset. Open the `WB31` disk and double-click the icon. It is added at the next start to disks that were already set up; `S/AAA-BoingDemo` records that. An unchanged earlier version of the demo on the disk is replaced.
+
+It runs in 42 display modes: every size from 320x256 to 1280x1024, each in these formats:
+
+- 256 colours in Nyx bitplanes
+- HAM10
+- 256 colours, chunky
+- 16-bit high colour
+- 24-bit full colour
+- 256 colours, PACKLUT compressed
+
+| Key | Action |
+| --- | --- |
+| Space | next mode |
+| Backspace | previous mode |
+| 1-9 | backdrop |
+| S | display size |
+| C | colour format |
+| M | music on or off |
+| Esc | exit |
+
+Each backdrop has its own scrolling layers, its own sprites in front of and behind the ball, and its own tune. They are original pictures and music, made as tributes; nothing is copied from the games.
+
+| Key | Backdrop | Tribute to |
+| --- | --- | --- |
+| 1 | Neon City | |
+| 2 | Two Moons | Shadow of the Beast |
+| 3 | Gem Land | The Great Giana Sisters |
+| 4 | Ancient Swamp | Lionheart |
+| 5 | Coral Reef | James Pond |
+| 6 | Sunny Wood | Superfrog |
+| 7 | Lost Jungle | Flashback |
+| 8 | Deep Space | Project-X |
+| 9 | Moonlit Sea | Agony |
+
+The music plays on Mary: six 16-bit voices for the tune and two for the bounce. The ball lands on the beat.
+
+The scrolling text names each mode and backdrop. Large pictures take a few seconds to draw at the standard CPU speed. The demo keeps finished pictures in Fast RAM and draws the likely next ones ahead while it runs, so most changes take a fraction of a second. When a picture is not ready yet, the demo keeps moving and shows `NEXT:`.
 
 ## Docs
 

@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace a500 {
@@ -134,7 +135,37 @@ class M68k {
     d[r & 7] = static_cast<uint32_t>(v);
     d_hi[r & 7] = static_cast<uint32_t>(v >> 32);
   }
-  void exec_64(uint16_t op);
+  // The 68060-64 instructions (src/cpu/m68k_ext64.cpp, docs/M68060-64.md).
+  bool ext64_present() const;
+  void exec_64();
+
+  [[noreturn]] void illegal_64();
+  uint32_t ea_64(int mode, int reg, bool writing);
+  uint64_t source_64(int mode, int reg);
+  uint64_t address_64(int mode, int reg, uint32_t size);
+  uint8_t* memory_64(uint64_t addr, uint64_t bytes, bool write);
+  uint64_t load_64(uint64_t addr, uint32_t size);
+  void store_64(uint64_t addr, uint32_t size, uint64_t value);
+  void copy_64(int dn, int reg);
+  void set_nz_64(uint64_t v);
+
+  // What a 32-bit operating system does not know of and cannot save: the upper halves of
+  // D0-D7 and the progress of a COPY64. Every exception saves it for the interrupted code,
+  // which is recognised by its stack, and RTE brings it back.
+  struct Ext64State {
+    uint32_t d_hi[8]{};
+    uint32_t copied = 0;
+    uint32_t copy_pc = 0;
+    uint64_t serial = 0;
+  };
+  void save_ext64(uint32_t sp);
+  void restore_ext64();
+  void reset_ext64();
+  std::unordered_map<uint64_t, Ext64State> ext64_saved_;
+  uint64_t ext64_serial_ = 0;
+  uint32_t copied_ = 0;   // quadwords that the COPY64 at copy_pc_ has done so far
+  uint32_t copy_pc_ = 0;
+  uint32_t step_a7_ = 0;
 
   void sync_sp_from_a7();
   void load_a7_from_sr(uint16_t new_sr);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -44,32 +45,44 @@ class AaaChipset {
   uint32_t lreg_[384]{};
   uint32_t clut_[256]{};
   uint32_t bpl_pt_[16]{};
-  uint32_t spr_pt_[8]{};
   uint16_t aud_ctl_[8]{};
   uint32_t aud_lc_[8]{};
   uint32_t aud_pt_[8]{};
   uint16_t aud_len_[8]{};
+  uint32_t aud_start_[8]{};  // location and length now playing
+  uint16_t aud_end_[8]{};
   uint16_t aud_per_[8]{};
   uint16_t aud_vol_[8]{};
   int aud_cnt_[8]{};
   int16_t aud_sample_[8]{};
+  int mary_div_ = 0;
+  std::vector<int> mary_pcm_;  // left/right pairs of this frame
   bool mary_audio_ = true;
+  uint16_t ram_request_ = 0;  // upper half of a write to $DFF498
   bool screenmodes_registered_ = false;
   bool display_active_ = false;
-  int mode_ = 0;  // 0=compat bitplanes, 1=HAM10, 2=half-chunky, 3=chunky16, 4=hybrid24, 5=packlut, 6=packhy
+  // 0=compat bitplanes, 1=HAM10, 2=half-chunky, 3=chunky16, 4=hybrid24, 5=packlut, 6=packhy,
+  // 7=planar 1-8 with the classic palette and sprite 0 (the native screen modes)
+  int mode_ = 0;
   int planes_ = 0;
   int fb_w_ = 640;
   int fb_h_ = 480;
-  int hpos_ = 0;
-  int vpos_ = 0;
   std::vector<uint32_t> fb_;
-  std::vector<uint32_t> linda_[2];
-  int linda_front_ = 0;
+  std::vector<uint32_t> linda_;        // line buffer
+  std::vector<uint8_t> row_tmp_[10];  // rows that wrap around the end of Chip RAM
+  int ptr_hot_x_ = 0;  // pointer image offset from the mouse position
+  int ptr_hot_y_ = 0;
+  uint32_t ptr_last_pos_ = 0;
+  int ptr_still_frames_ = 0;
 
   uint32_t clut_rgb(int idx) const;
   void decode_mode();
-  void render_line(int y);
-  void fetch_linda_line(int y, std::vector<uint32_t>& dst);
+  void render_frame();
+  void decode_row(int row, uint32_t stride, int x0, int x1, const uint32_t* pal, uint32_t* dst);
+  void draw_sprites();
+  void draw_pointer();
+  void start_channel(int ch);
+  const uint8_t* dma_row(uint32_t addr, size_t bytes, std::vector<uint8_t>& tmp) const;
   uint8_t chip_read8(uint32_t addr) const;
   uint16_t chip_read16(uint32_t addr) const;
   uint32_t chip_read32(uint32_t addr) const;

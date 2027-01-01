@@ -109,42 +109,6 @@ def extract_adf_files(adf_path):
     return files
 
 
-def extract_ofs_tree(data, part_off, root_rel):
-    """Extract full directory and file tree from an OFS partition."""
-    items = []  # (rel_path, is_dir, content_bytes, protect, days, mins, ticks, comment)
-
-    def walk(dir_rel, prefix=""):
-        off = part_off + dir_rel * 512
-        blk = data[off : off + 512]
-        entries = []
-        for i in range(72):
-            ptr = get_u32(blk, 24 + i * 4)
-            while ptr != 0:
-                eoff = part_off + ptr * 512
-                eb = data[eoff : eoff + 512]
-                nl = eb[432]
-                nm = eb[433 : 433 + nl].decode("latin1", errors="replace")
-                st = get_i32(eb, 508)
-                prot = get_u32(eb, 320)
-                cl = eb[328]
-                comm = eb[329 : 329 + cl].decode("latin1", errors="replace")
-                days, mins, ticks = struct.unpack(">3I", eb[420:432])
-                entries.append((nm, st, ptr, prot, days, mins, ticks, comm))
-                ptr = get_u32(eb, 496)
-        entries.sort(key=lambda x: x[0].lower())
-        for nm, st, ptr, prot, days, mins, ticks, comm in entries:
-            full = f"{prefix}/{nm}" if prefix else nm
-            if st == 2:
-                items.append((full, True, b"", prot, days, mins, ticks, comm))
-                walk(ptr, full)
-            elif st == -3:
-                content = read_ofs_file(data, part_off, ptr)
-                items.append((full, False, content, prot, days, mins, ticks, comm))
-
-    walk(root_rel, "")
-    return items
-
-
 def collect_used_blocks(img, root_rel=ROOT_REL_40MB):
     """Walk the entire OFS tree starting at root_rel and return the set of all used relative blocks."""
     used = {0, 1, root_rel}
@@ -351,75 +315,6 @@ def inject_file(img, used_blocks, rel_path, content, prot=0, days=5000, mins=0, 
         update_block_csum(img, prev, 5)
 
 
-def make_empty_40mb_hdf(vol_name, boot_block_1024):
-    """Create a fresh formatted 40 MB RDB + OFS image with the given 1024-byte partition boot block."""
-    total_bytes = 40 * 1024 * 1024
-    img = bytearray(total_bytes)
-    cyl, heads, spt = 640, 4, 32
-
-    # Block 0: RDSK
-    rdbw = [0] * 64
-    rdbw[0] = 0x5244534B  # 'RDSK'
-    rdbw[1] = 64
-    rdbw[3] = 7
-    rdbw[4] = 512
-    rdbw[5] = 0x07
-    rdbw[6] = 0xFFFFFFFF
-    rdbw[7] = 1  # part_list = block 1
-    rdbw[8] = 0xFFFFFFFF
-    rdbw[16] = cyl
-    rdbw[17] = spt
-    rdbw[18] = heads
-    rdbw[32] = 0
-    rdbw[33] = 15
-    rdbw[34] = 2
-    rdbw[35] = cyl - 1
-    rdbw[36] = heads * spt
-    rdbw[38] = 1
-    rdbw[2] = (-sum(rdbw)) & 0xFFFFFFFF
-    for i, w in enumerate(rdbw):
-        put_u32(img, i * 4, w)
-
-    # Block 1: PART ('DH0')
-    raw = bytearray(512)
-    put_u32(raw, 0, 0x50415254)  # 'PART'
-    put_u32(raw, 4, 64)
-    put_u32(raw, 12, 7)
-    put_u32(raw, 16, 0xFFFFFFFF)
-    put_u32(raw, 20, 1)  # bootable
-    write_bstr(raw, 36, 30, "DH0")
-    env = [
-        16, 128, 0, heads, 1, spt, 2, 0, 0,
-        2, cyl - 1, 30, 0, 0x7FFFFFFE, 0x00FFFFFE, 0, 0x444F5300
-    ]
-    for i, w in enumerate(env):
-        put_u32(raw, 128 + i * 4, w)
-    pw = list(struct.unpack(">64I", raw[:256]))
-    pw[2] = 0
-    pw[2] = (-sum(pw)) & 0xFFFFFFFF
-    put_u32(raw, 8, pw[2])
-    img[512:1024] = raw
-
-    # Partition Boot Block at PART_OFF (0x20000)
-    assert len(boot_block_1024) == 1024
-    img[PART_OFF : PART_OFF + 1024] = boot_block_1024
-
-    # Root Block at ROOT_REL_40MB (40832)
-    roff = PART_OFF + ROOT_REL_40MB * 512
-    put_u32(img, roff + 0, 2)
-    put_u32(img, roff + 12, 72)
-    put_u32(img, roff + 312, 0xFFFFFFFF)
-    for p in range(BM_PAGES_40MB):
-        put_u32(img, roff + 316 + p * 4, ROOT_REL_40MB + 1 + p)
-    put_u32(img, roff + 420, 5000)
-    write_bstr(img, roff + 432, 30, vol_name)
-    put_u32(img, roff + 472, 5000)
-    put_u32(img, roff + 484, 5000)
-    put_i32(img, roff + 508, 1)  # ST_ROOT
-    update_block_csum(img, ROOT_REL_40MB, 5)
-    return img
-
-
 def clone_and_customize_40mb(base_img_bytes, boot_block_1024, extra_driver_adfs=None, extra_files=None):
     """
     Take a 40 MB RDB+OFS image, install the verified 1024-byte boot block,
@@ -513,28 +408,6 @@ def main():
 
     boot_13 = raw_wb13[PART_OFF : PART_OFF + 1024]
     boot_20_31 = raw_wb20[PART_OFF : PART_OFF + 1024]
-
-    # Rebuild 30 MB aros-wb.hdf into a 40 MB RDB+OFS image preserving all AROS files
-    aros_src_path = os.path.join(DISKS_DIR, "aros-wb.hdf")
-    with open(aros_src_path, "rb") as f:
-        raw_aros = f.read()
-    if len(raw_aros) != 40 * 1024 * 1024:
-        aros_items = extract_ofs_tree(raw_aros, PART_OFF, 30592)
-        aros_img = make_empty_40mb_hdf("AROS", boot_20_31)
-        aros_used = collect_used_blocks(aros_img, ROOT_REL_40MB)
-        for rel_path, is_dir, content, prot, days, mins, ticks, comm in aros_items:
-            if is_dir:
-                parts = [p for p in rel_path.split("/") if p]
-                prel = ROOT_REL_40MB
-                for dn in parts:
-                    prel = ensure_dir(aros_img, aros_used, prel, dn)
-            else:
-                inject_file(aros_img, aros_used, rel_path, content, prot, days, mins, ticks, comm)
-        aros_used = collect_used_blocks(aros_img, ROOT_REL_40MB)
-        rebuild_bitmap_40mb(aros_img, aros_used)
-        raw_aros_40mb = bytes(aros_img)
-    else:
-        raw_aros_40mb = clone_and_customize_40mb(raw_aros, boot_20_31)
 
     # Specifications for every model and expansion option's dedicated 40 MB boot HDF
     specs = {
@@ -753,14 +626,6 @@ def main():
                 f.write(img_bytes)
         free_blks = verify_40mb_hdf(os.path.join(DISKS_DIR, fname))
         print(f"Built & verified {fname}: 40.00 MB ({free_blks * 512 / (1024*1024):.2f} MB free)")
-
-    # Write 40 MB aros-wb.hdf as well
-    for target_dir in [DISKS_DIR, BACKUPS_DIR, REL_DISKS_DIR, REL_BACKUPS_DIR]:
-        out_path = os.path.join(target_dir, "aros-wb.hdf")
-        with open(out_path, "wb") as f:
-            f.write(raw_aros_40mb)
-    free_blks = verify_40mb_hdf(os.path.join(DISKS_DIR, "aros-wb.hdf"))
-    print(f"Built & verified aros-wb.hdf: 40.00 MB ({free_blks * 512 / (1024*1024):.2f} MB free)")
 
 
 if __name__ == "__main__":

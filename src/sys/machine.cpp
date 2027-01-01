@@ -1,10 +1,12 @@
 #include "a500/machine.hpp"
 #include "a500/pc286.hpp"
 
+#include "a500/aaa_disk_patch.hpp"
 #include "a500/aaa_patch.hpp"
 #include "a500/disk_image.hpp"
 #include "a500/fallback_rom.hpp"
 #include "a500/gzip.hpp"
+#include "a500/hdz_image.hpp"
 #include "a500/video_out.hpp"
 
 #include <algorithm>
@@ -66,7 +68,65 @@ void LargeRamBuffer::assign(size_t bytes, uint8_t fill) {
 }
 
 size_t Machine::z3_32_size() const {
+  if (aaa_patch_.large_memory) return static_cast<size_t>(z3_pieces_) << 24;
   return std::min<size_t>(z3_ram_.size(), 512u * 1024u * 1024u);
+}
+
+// Zorro III RAM as the 32-bit bus sees it. The patched Kickstart puts it where it wants it
+// (map_large_ram); otherwise it is one board, which also shows at $10000000.
+uint8_t* Machine::z3_ptr(uint32_t addr, size_t bytes) {
+  if (addr < 0x10000000u || z3_ram_.empty()) return nullptr;
+  if (aaa_patch_.large_memory) {
+    if (addr >= 0x80000000u) return nullptr;
+    const uint32_t piece = z3_piece_[addr >> 24];
+    if (piece == 0) return nullptr;
+    const uint32_t in = addr & 0xFFFFFFu;
+    for (size_t k = 1; in + bytes > (k << 24); ++k) {  // the next pieces have to follow in RAM too
+      if ((addr >> 24) + k >= 0x80u || z3_piece_[(addr >> 24) + k] != piece + k) return nullptr;
+    }
+    return z3_ram_.data() + ((static_cast<size_t>(piece) - 1) << 24) + in;
+  }
+  const size_t size = z3_32_size();
+  for (const uint32_t base : {0x10000000u, ram_exp_.base_addr()}) {
+    if (base >= 0x10000000u && addr >= base && addr - base <= size && bytes <= size - (addr - base)) {
+      return z3_ram_.data() + (addr - base);
+    }
+  }
+  return nullptr;
+}
+
+// AAA Chip RAM above 2 MB for the CPU: at $02200000 once the patched Kickstart has asked for it,
+// so that the lower 24 bits are the address for the chips, and at $80000000 before that.
+uint8_t* Machine::high_chip_ptr(uint32_t addr, size_t bytes) {
+  if (!cfg_.aaa || chip_.size() <= 0x200000u) return nullptr;
+  const size_t size = chip_.size() - 0x200000u;
+  const uint32_t base = high_chip_managed_ ? 0x02200000u : 0x80000000u;
+  if (addr < base || addr - base > size || bytes > size - (addr - base)) return nullptr;
+  return chip_.data() + 0x200000u + (addr - base);
+}
+
+// $DFF498, see guest/aaamodes/memory.c
+uint32_t Machine::large_ram_info() const {
+  if (!aaa_patch_.large_memory) return 0;
+  const uint32_t chip_mb = chip_.size() > 0x200000u ? static_cast<uint32_t>(chip_.size() >> 20) - 2u : 0u;
+  return (chip_mb << 16) | (static_cast<uint32_t>(z3_ram_.size() >> 24) - z3_pieces_);
+}
+
+void Machine::map_large_ram(uint32_t request) {
+  if (!aaa_patch_.large_memory) return;
+  uint32_t area = request >> 24;
+  if (request == 0) return unmap_large_ram();  // the system starts again
+  if (area == 0x02u) high_chip_managed_ = true;
+  for (uint32_t n = request & 0xFFFFu; n > 0 && area >= 0x10u && area < 0x80u; --n, ++area) {
+    if (z3_piece_[area] != 0 || z3_pieces_ >= (z3_ram_.size() >> 24)) return;
+    z3_piece_[area] = static_cast<uint8_t>(++z3_pieces_);
+  }
+}
+
+void Machine::unmap_large_ram() {
+  std::memset(z3_piece_, 0, sizeof(z3_piece_));
+  z3_pieces_ = 0;
+  high_chip_managed_ = false;
 }
 
 uint64_t Machine::fast64_base() const {
@@ -77,28 +137,14 @@ uint64_t Machine::fast64_size() const {
   return cfg_.cpu64 ? static_cast<uint64_t>(z3_ram_.size()) : 0ull;
 }
 
-uint64_t Machine::read64_ext(uint64_t addr) {
+uint8_t* Machine::fast64_ptr(uint64_t addr, uint64_t bytes) {
   const uint64_t base = fast64_base();
-  if (base != 0 && addr >= base && (addr - base) + 8ull <= z3_ram_.size()) {
-    const size_t off = static_cast<size_t>(addr - base);
-    uint64_t v = 0;
-    for (int i = 0; i < 8; ++i) v = (v << 8) | z3_ram_[off + static_cast<size_t>(i)];
-    return v;
-  }
-  return Bus::read64_ext(addr);
+  if (base == 0 || addr < base || addr - base > z3_ram_.size() || bytes > z3_ram_.size() - (addr - base)) return nullptr;
+  return z3_ram_.data() + (addr - base);
 }
 
-void Machine::write64_ext(uint64_t addr, uint64_t value) {
-  const uint64_t base = fast64_base();
-  if (base != 0 && addr >= base && (addr - base) + 8ull <= z3_ram_.size()) {
-    const size_t off = static_cast<size_t>(addr - base);
-    for (int i = 7; i >= 0; --i) {
-      z3_ram_[off + static_cast<size_t>(i)] = static_cast<uint8_t>(value & 0xFFu);
-      value >>= 8;
-    }
-    return;
-  }
-  Bus::write64_ext(addr, value);
+uint64_t Machine::fast64_private_base() const {
+  return fast64_base() != 0 ? fast64_base() + z3_32_size() : 0;
 }
 
 namespace {
@@ -116,36 +162,17 @@ uint8_t rom_at(const std::vector<uint8_t>& rom, uint32_t off) {
   return rom[off];
 }
 
-std::string materialize_disk_image(const std::string& path) {
-  if (path.empty()) return path;
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return path;
-  uint8_t mag[2] = {};
-  in.read(reinterpret_cast<char*>(mag), 2);
-  const bool gz = (mag[0] == 0x1F && mag[1] == 0x8B) || path_is_gzip_image(path);
-  if (!gz) return path;
-  const std::string out = path + ".unpacked.hdf";
-  std::error_code ec;
-  if (std::filesystem::exists(out, ec) &&
-      std::filesystem::last_write_time(out, ec) >= std::filesystem::last_write_time(path, ec)) {
-    return out;
-  }
-  auto bytes = load_maybe_gzip(path);
-  if (bytes.empty()) return path;
-  std::ofstream o(out, std::ios::binary | std::ios::trunc);
-  o.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-  return out;
-}
-
 void attach_gvp_hdf(Gvp& gvp, int slot, const std::string& path, bool ro) {
   if (path.empty()) return;
-  const std::string use = materialize_disk_image(path);
   std::error_code ec;
-  auto sz = std::filesystem::file_size(use, ec);
-  if (!ec && sz > 64ull * 1024 * 1024) {
-    if (gvp.attach_target_file(slot, use, ro)) return;
+  auto sz = std::filesystem::file_size(path, ec);
+  std::ifstream in(path, std::ios::binary);
+  const bool cut_off = !ec && rdb_disk_bytes(in) > sz;  // only a file can grow
+  in.close();
+  if (!ec && (sz > 64ull * 1024 * 1024 || cut_off || is_unpacked_hd_image(path))) {
+    if (gvp.attach_target_file(slot, path, ro)) return;
   }
-  gvp.attach_target(slot, Machine::load_file(use), ro);
+  gvp.attach_target(slot, Machine::load_file(path), ro);
 }
 }  // namespace
 
@@ -672,7 +699,6 @@ Machine::Machine(Config cfg)
   rtc_regs_[0][0xF] = 0x04;                            // MSM6242B 24-hour mode (bit 2 = 1)
   rtc_regs_[1][0xA] = 0x01;                            // RP5C01A 24-hour mode (Bank 1 Reg A = 1)
   if (!cfg_.kickstart.empty()) kick_ = load_file(cfg_.kickstart);
-  if (cfg_.aaa && !kick_.empty()) patch_kickstart_for_aaa(kick_);
   if (cfg_.a4000 != 0 && kick_.empty()) {
     static const char* kKickA4000Candidates[] = {
         "media/kick31_a4000_beta.rom", "roms/kick31_a4000.rom", "../../../roms/kick31_a4000.rom",
@@ -693,6 +719,9 @@ Machine::Machine(Config cfg)
     if (rk.empty()) rk = load_file("../../../roms/kick31_a4000.rom");
     if (rk.size() == 512u * 1024u) kick_ = std::move(rk);
   }
+  // After every substitution above, so whichever Kickstart is used gets the modes.
+  aaa_patch_ = {};
+  if (cfg_.aaa && cfg_.aaa_modes_patch && !kick_.empty()) aaa_patch_ = patch_kickstart_for_aaa(kick_);
   if (cfg_.a3000 != 0 && cfg_.hdf.empty() && cfg_.scsi_hd0.empty()) {
     const char* a3k_hd = (cfg_.a3000 == 5) ? "disks/a3500_wb20.hdf"
                        : (cfg_.a3000 == 4) ? "disks/a3000ux_amix.hdf"
@@ -1082,6 +1111,25 @@ Machine::Machine(Config cfg)
       else cfg_.scsi_hd1 = shared_hdf;
     }
   }
+  open_hd_images();
+  // The first launch with the AAA screen modes sets up the Workbench disk, before
+  // any controller opens it.
+  aaa_disk_ = {};
+  if (aaa_patch_.applied) {
+    if (!cfg_.scsi_hd0.empty() && !cfg_.scsi_hd0_ro) {
+      aaa_disk_ = patch_workbench_disk_for_aaa(cfg_.scsi_hd0);
+      if (aaa_disk_.workbench && aaa_patch_.large_disks) {
+        const std::string message = format_new_workbench_partitions(cfg_.scsi_hd0);
+        if (!message.empty()) aaa_disk_.message += "; " + message;
+      }
+    }
+    if (!aaa_disk_.workbench && !cfg_.hdf.empty() && !cfg_.hd0_ro) {
+      aaa_disk_ = patch_workbench_disk_for_aaa(cfg_.hdf);
+    }
+  }
+  for (const auto& message : {aaa_patch_.message, aaa_disk_.message}) {
+    if (!message.empty()) note("AAA: " + message + "\n");
+  }
   // Automount the 80 MB FFS-formatted work.hdf (mounted as WORK:) on HD1 for all HD models when HD1 is empty.
   if (!cfg_.cd32 && !cfg_.cdtv && cfg_.hd1.empty() && cfg_.scsi_hd1.empty()) {
     const std::string& boot_hd = !cfg_.hdf.empty() ? cfg_.hdf : cfg_.scsi_hd0;
@@ -1143,6 +1191,9 @@ Machine::Machine(Config cfg)
     });
     a2090_.set_dma_callbacks([this](uint32_t addr) { return read8(addr); },
                              [this](uint32_t addr, uint8_t v) { write8(addr, v); });
+    gvp_.set_large_disks(aaa_patch_.large_disks);
+    a2090_.set_disk_port([this](int unit) { return unit < 2 && gvp_.target_size64(unit) > 0; },
+                         [this](int unit, uint32_t io) { scsi_disk_transfer(unit, io); });
   }
   if (cfg_.a3000 != 0) {
     if (cfg_.a3000 == 4 && cfg_.gvp_ram_mb == 0 && z2_kb == 0) cfg_.gvp_ram_mb = 4;
@@ -1872,6 +1923,21 @@ bool Machine::cdtv_kick13_valid() const {
   return hdr == 0x1111u && ver == 34u;
 }
 
+// From here on the configuration names disks that can be read and written in place.
+void Machine::open_hd_images() {
+  hd_image_error_.clear();
+  for (std::string* path : {&cfg_.hdf, &cfg_.hd1, &cfg_.scsi_hd0, &cfg_.scsi_hd1}) {
+    *path = open_hd_image_noted(*path);
+  }
+}
+
+std::string Machine::open_hd_image_noted(const std::string& path) {
+  const HdImage image = open_hd_image(path);
+  if (!image.message.empty()) note("disk: " + image.message + "\n");
+  if (image.failed) hd_image_error_ += (hd_image_error_.empty() ? "" : "\n") + image.message;
+  return image.path;
+}
+
 void Machine::note(const std::string& s) {
   if (log_.size() < 200000) log_ += s;
 }
@@ -2022,7 +2088,7 @@ void Machine::external_reset() {
   if (ram_exp_.enabled()) {
     ram_exp_.reset(ram_exp_.card_id(), ram_exp_.size_kb(), cfg_.ram_card_pcmcia_ok,
                    cfg_.ram_card_fpu, cfg_.ram_card_fpu_mhz);
-  } else if (!z3_ram_.empty() && has_z3_bus) {
+  } else if (!z3_ram_.empty() && has_z3_bus && !aaa_patch_.large_memory) {
     ram_exp_.set_z3_ram_fallback(static_cast<uint32_t>(z3_32_size()), 2012u, 16u);
   }
   if (audio_exp_.enabled()) {
@@ -2140,6 +2206,7 @@ void Machine::reset() {
   external_reset();
   cpu_.reset();
   if (cfg_.aaa) aaa_.reset();
+  unmap_large_ram();
   pcmcia_.reset();
   setup_mmu_maprom();
   refresh_cia_ports();
@@ -2149,6 +2216,7 @@ void Machine::reset() {
 
 void Machine::hot_attach_expansions(const Config& new_cfg) {
   cfg_ = new_cfg;
+  open_hd_images();
   if (cfg_.a1200 && cfg_.micronik_z3i && cfg_.busboard_card == 0) {
     cfg_.busboard_card = 1;
   }
@@ -3725,25 +3793,14 @@ uint8_t Machine::read8(uint32_t addr) {
         if (a2090_.enabled() && a2090_.mem_read8(addr, v)) return v;
         if (scsi_exp_.enabled() && scsi_exp_.mem_read8(addr, v)) return v;
       }
-      if (cfg_.aaa && chip_.size() > 0x200000u && addr >= 0x80000000u &&
-          addr - 0x80000000u < chip_.size() - 0x200000u) {
-        return chip_[0x200000u + (addr - 0x80000000u)];
-      }
+      if (const uint8_t* p = high_chip_ptr(addr, 1)) return *p;
       if (!a3000_ram_.empty() && addr < 0x08000000u && addr >= 0x08000000u - a3000_ram_.size()) {
         apply_ramsey_bus_timing();
         return a3000_ram_[addr - (0x08000000u - static_cast<uint32_t>(a3000_ram_.size()))];
       }
-      if (!z3_ram_.empty()) {
-        const size_t z3_lim = z3_32_size();
-        if (addr >= 0x10000000u && addr - 0x10000000u < z3_lim) {
-          apply_zorro3_bus_timing();
-          return z3_ram_[addr - 0x10000000u];
-        }
-        uint32_t z3b = ram_exp_.base_addr();
-        if (z3b >= 0x10000000u && addr >= z3b && addr - z3b < z3_lim) {
-          apply_zorro3_bus_timing();
-          return z3_ram_[addr - z3b];
-        }
+      if (const uint8_t* p = z3_ptr(addr, 1)) {
+        apply_zorro3_bus_timing();
+        return *p;
       }
     }
     if (cvppc_.enabled()) {
@@ -4038,9 +4095,8 @@ void Machine::write8(uint32_t addr, uint8_t value) {
         return;
       }
       if (scsi_exp_.enabled() && scsi_exp_.mem_write8(addr, value)) return;
-      if (cfg_.aaa && chip_.size() > 0x200000u && addr >= 0x80000000u &&
-          addr - 0x80000000u < chip_.size() - 0x200000u) {
-        chip_[0x200000u + (addr - 0x80000000u)] = value;
+      if (uint8_t* p = high_chip_ptr(addr, 1)) {
+        *p = value;
         return;
       }
       if (!a3000_ram_.empty() && addr < 0x08000000u && addr >= 0x08000000u - a3000_ram_.size()) {
@@ -4048,19 +4104,10 @@ void Machine::write8(uint32_t addr, uint8_t value) {
         a3000_ram_[addr - (0x08000000u - static_cast<uint32_t>(a3000_ram_.size()))] = value;
         return;
       }
-      if (!z3_ram_.empty()) {
-        const size_t z3_lim = z3_32_size();
-        if (addr >= 0x10000000u && addr - 0x10000000u < z3_lim) {
-          apply_zorro3_bus_timing();
-          z3_ram_[addr - 0x10000000u] = value;
-          return;
-        }
-        uint32_t z3b = ram_exp_.base_addr();
-        if (z3b >= 0x10000000u && addr >= z3b && addr - z3b < z3_lim) {
-          apply_zorro3_bus_timing();
-          z3_ram_[addr - z3b] = value;
-          return;
-        }
+      if (uint8_t* p = z3_ptr(addr, 1)) {
+        apply_zorro3_bus_timing();
+        *p = value;
+        return;
       }
     }
     if (cvppc_.enabled() && cvppc_.mem_write8(addr, value)) {
@@ -4359,10 +4406,8 @@ uint16_t Machine::read16(uint32_t addr) {
         uint16_t v16 = 0;
         if (a2090_.mem_read16(addr, v16)) return v16;
       }
-      if (cfg_.aaa && chip_.size() > 0x200000u && addr >= 0x80000000u &&
-          addr + 1 - 0x80000000u < chip_.size() - 0x200000u) {
-        const uint32_t off = 0x200000u + (addr - 0x80000000u);
-        return static_cast<uint16_t>((static_cast<uint16_t>(chip_[off]) << 8) | chip_[off + 1]);
+      if (const uint8_t* p = high_chip_ptr(addr, 2)) {
+        return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
       }
       if (!a3000_ram_.empty() && addr < 0x08000000u && addr + 1 < 0x08000000u &&
           addr >= 0x08000000u - a3000_ram_.size()) {
@@ -4370,19 +4415,9 @@ uint16_t Machine::read16(uint32_t addr) {
         uint32_t off = addr - (0x08000000u - static_cast<uint32_t>(a3000_ram_.size()));
         return static_cast<uint16_t>((static_cast<uint16_t>(a3000_ram_[off]) << 8) | a3000_ram_[off + 1]);
       }
-      if (!z3_ram_.empty()) {
-        const size_t z3_lim = z3_32_size();
-        if (addr >= 0x10000000u && static_cast<uint64_t>(addr) + 1 - 0x10000000ull < z3_lim) {
-          apply_zorro3_bus_timing();
-          uint32_t off = addr - 0x10000000u;
-          return static_cast<uint16_t>((static_cast<uint16_t>(z3_ram_[off]) << 8) | z3_ram_[off + 1]);
-        }
-        uint32_t z3b = ram_exp_.base_addr();
-        if (z3b >= 0x10000000u && addr >= z3b && static_cast<uint64_t>(addr) + 1 - z3b < z3_lim) {
-          apply_zorro3_bus_timing();
-          uint32_t off = addr - z3b;
-          return static_cast<uint16_t>((static_cast<uint16_t>(z3_ram_[off]) << 8) | z3_ram_[off + 1]);
-        }
+      if (const uint8_t* p = z3_ptr(addr, 2)) {
+        apply_zorro3_bus_timing();
+        return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
       }
     }
     if (cvppc_.enabled()) {
@@ -4574,11 +4609,9 @@ void Machine::write16(uint32_t addr, uint16_t value) {
         chipset_.gvp_irq = gvp_.irq() || gayle_irq() || a2090_.irq();
         return;
       }
-      if (cfg_.aaa && chip_.size() > 0x200000u && addr >= 0x80000000u &&
-          addr + 1 - 0x80000000u < chip_.size() - 0x200000u) {
-        const uint32_t off = 0x200000u + (addr - 0x80000000u);
-        chip_[off] = static_cast<uint8_t>(value >> 8);
-        chip_[off + 1] = static_cast<uint8_t>(value);
+      if (uint8_t* p = high_chip_ptr(addr, 2)) {
+        p[0] = static_cast<uint8_t>(value >> 8);
+        p[1] = static_cast<uint8_t>(value);
         return;
       }
       if (!a3000_ram_.empty() && addr < 0x08000000u && addr + 1 < 0x08000000u &&
@@ -4589,23 +4622,11 @@ void Machine::write16(uint32_t addr, uint16_t value) {
         a3000_ram_[off + 1] = static_cast<uint8_t>(value);
         return;
       }
-      if (!z3_ram_.empty()) {
-        const size_t z3_lim = z3_32_size();
-        if (addr >= 0x10000000u && static_cast<uint64_t>(addr) + 1 - 0x10000000ull < z3_lim) {
-          apply_zorro3_bus_timing();
-          uint32_t off = addr - 0x10000000u;
-          z3_ram_[off] = static_cast<uint8_t>(value >> 8);
-          z3_ram_[off + 1] = static_cast<uint8_t>(value);
-          return;
-        }
-        uint32_t z3b = ram_exp_.base_addr();
-        if (z3b >= 0x10000000u && addr >= z3b && static_cast<uint64_t>(addr) + 1 - z3b < z3_lim) {
-          apply_zorro3_bus_timing();
-          uint32_t off = addr - z3b;
-          z3_ram_[off] = static_cast<uint8_t>(value >> 8);
-          z3_ram_[off + 1] = static_cast<uint8_t>(value);
-          return;
-        }
+      if (uint8_t* p = z3_ptr(addr, 2)) {
+        apply_zorro3_bus_timing();
+        p[0] = static_cast<uint8_t>(value >> 8);
+        p[1] = static_cast<uint8_t>(value);
+        return;
       }
     }
     if (cvppc_.enabled() && cvppc_.mem_write8(addr, static_cast<uint8_t>(value >> 8))) {
@@ -4809,6 +4830,11 @@ uint8_t Machine::chip_dma_read8(uint32_t addr) const {
   addr &= cfg_.aaa ? 0xFFFFFFu : 0x1FFFFFu;
   if (addr < chip_.size()) return chip_[addr];
   return chip_[addr % chip_.size()];
+}
+
+const uint8_t* Machine::chip_dma_span(uint32_t addr, size_t bytes) const {
+  addr &= cfg_.aaa ? 0xFFFFFFu : 0x1FFFFFu;
+  return addr + bytes <= chip_.size() ? chip_.data() + addr : nullptr;
 }
 
 uint16_t Machine::chip_read16(uint32_t addr) {
@@ -5648,8 +5674,10 @@ std::string Machine::cpu_label() const {
     } else if (cfg_.a4000_accel == 20) {
       s = mname + " + RCS X-Calibur: MC68040 @ " + std::to_string(cfg_.a4000_accel_mhz) + " MHz + " +
           std::to_string(cfg_.a4000_accel_ram_mb) + " MB 64-bit Burst RAM";
+    } else if (cfg_.aaa && cfg_.cpu64) {
+      s = "A4000 (AAA/Nyx): 68060-64 (" + std::to_string(cfg_.a4000_ram_mb + cfg_.z3_ram_mb) + " MB Fast)";
     } else if (cfg_.a4000 >= 2) {
-      s = mname + " (AGA): MC68040 (MMU/FPU) @ 25 MHz (" + std::to_string(cfg_.a4000_ram_mb) + " MB Fast)";
+      s = mname + (cfg_.aaa ? " (AAA/Nyx)" : " (AGA)") + ": MC68040 (MMU/FPU) @ 25 MHz (" + std::to_string(cfg_.a4000_ram_mb) + " MB Fast)";
     } else {
       s = mname + " (AGA): 68030 @ 25 MHz + 68882 @ 25 MHz (" + std::to_string(cfg_.a4000_ram_mb) + " MB Fast)";
     }
@@ -6145,7 +6173,10 @@ void Machine::set_turbo_hd(bool on) {
   }
 }
 
-bool Machine::attach_hd_live(int slot, const std::string& path, bool ro) {
+bool Machine::attach_hd_live(int slot, const std::string& image_path, bool ro) {
+  hd_image_error_.clear();
+  const std::string path = open_hd_image_noted(image_path);
+  if (!hd_image_error_.empty()) return false;
   if (sam460_active()) {
     int hd_num = (slot == 1) ? 2 : 1;
     if (hd_num == 1) cfg_.hdf = path; else cfg_.hd1 = path;
@@ -6606,15 +6637,22 @@ void Machine::run_cycles(uint64_t cycles) {
   }
 }
 
+void Machine::audio_to_stereo() {
+  audio_stereo_.resize(audio_.size() * 2);
+  for (size_t i = 0; i < audio_.size(); ++i) audio_stereo_[i * 2] = audio_stereo_[i * 2 + 1] = audio_[i];
+}
+
 void Machine::run_frame() {
   if (sam460_active()) {
     sam460_.run_frame();
     audio_.assign(882, 0);
+    audio_to_stereo();
     return;
   }
   if (pegasos2_active()) {
     pegasos2_.run_frame();
     audio_.assign(882, 0);
+    audio_to_stereo();
     return;
   }
   if (gayle_active() && pcmcia_.card_present()) {
@@ -6645,12 +6683,16 @@ void Machine::run_frame() {
     rpi_direct_.tick_frame();
   }
   chipset_.end_of_frame_audio(audio_);
-  if (cfg_.aaa) {
-    aaa_.end_of_frame();
-    aaa_.mix_audio(audio_);
-  }
   if (audio_exp_.enabled()) {
     audio_exp_.mix_frame_audio(audio_, chipset_.audio_sample_rate());
+  }
+  audio_to_stereo();
+  if (cfg_.aaa) {
+    aaa_.end_of_frame();
+    aaa_.mix_audio(audio_stereo_);
+    for (size_t i = 0; i < audio_.size(); ++i) {
+      audio_[i] = static_cast<int16_t>((audio_stereo_[i * 2] + audio_stereo_[i * 2 + 1]) / 2);
+    }
   }
 }
 
@@ -6846,7 +6888,7 @@ void Machine::apply_chipset_models() {
 
   // Also ensure Zorro III Fast RAM fallback and model-specific accelerators register in AutoConfig
   const bool has_z3_bus = (cfg_.a3000 != 0 || cfg_.a4000 != 0 || busboard_provides_z3());
-  if (!z3_ram_.empty() && has_z3_bus && !ram_exp_.enabled()) {
+  if (!z3_ram_.empty() && has_z3_bus && !ram_exp_.enabled() && !aaa_patch_.large_memory) {
     ram_exp_.set_z3_ram_fallback(static_cast<uint32_t>(z3_32_size()), 2012u, 16u);
   }
   if (!misc_proc_.enabled()) {
@@ -7116,8 +7158,7 @@ void Machine::maybe_populate_showconfig_table(uint32_t addr) {
       return walker_ram_[a - walker_ram_base_];
     if (!a3000_ram_.empty() && a < 0x08000000u && a >= 0x08000000u - a3000_ram_.size())
       return a3000_ram_[a - (0x08000000u - static_cast<uint32_t>(a3000_ram_.size()))];
-    if (!z3_ram_.empty() && a >= 0x10000000u && a - 0x10000000u < z3_32_size())
-      return z3_ram_[a - 0x10000000u];
+    if (const uint8_t* p = z3_ptr(a, 1)) return *p;
     uint32_t a24 = a & 0x00FFFFFFu;
     if (a24 < chip_.size()) return chip_[a24];
     if (z2_ram_.enabled()) {
@@ -7154,8 +7195,8 @@ void Machine::maybe_populate_showconfig_table(uint32_t addr) {
       a3000_ram_[a - (0x08000000u - static_cast<uint32_t>(a3000_ram_.size()))] = val;
       return;
     }
-    if (!z3_ram_.empty() && a >= 0x10000000u && a - 0x10000000u < z3_32_size()) {
-      z3_ram_[a - 0x10000000u] = val;
+    if (uint8_t* p = z3_ptr(a, 1)) {
+      *p = val;
       return;
     }
     uint32_t a24 = a & 0x00FFFFFFu;
@@ -7363,7 +7404,7 @@ bool Machine::is_zorro2_dma_accessible(uint32_t addr) const {
   return false;
 }
 
-bool Machine::is_dma32_accessible(uint32_t addr) const {
+bool Machine::is_dma32_accessible(uint32_t addr) {
   // 32-bit DMA masters (Super DMAC, A4091 NCR 53C710, CyberSCSI, Blizzard PPC SCSI, Warp Engine SCSI)
   if (is_zorro2_dma_accessible(addr)) return true;
   if (!walker_ram_.empty() && addr >= walker_ram_base_ && addr - walker_ram_base_ < walker_ram_.size()) return true;
@@ -7372,11 +7413,64 @@ bool Machine::is_dma32_accessible(uint32_t addr) const {
   if (!z3_ram_.empty()) {
     // Super Buster Rev 7 (effective_buster_model() == 2) cannot perform Zorro III DMA; Rev 9 & Rev 11 can.
     if (effective_buster_model() == 2) return false;
-    if (addr >= 0x10000000u && addr - 0x10000000u < z3_ram_.size()) return true;
-    uint32_t z3b = ram_exp_.base_addr();
-    if (z3b >= 0x10000000u && addr >= z3b && addr - z3b < z3_ram_.size()) return true;
+    if (z3_ptr(addr, 1)) return true;
   }
   return false;
+}
+
+uint8_t* Machine::ram_span(uint32_t addr, size_t n) {
+  const auto in = [&](uint8_t* p, uint32_t base, size_t size) -> uint8_t* {
+    return addr >= base && addr - base <= size && n <= size - (addr - base) ? p + (addr - base) : nullptr;
+  };
+  if (addr < 0x200000u) return in(chip_.data(), 0, std::min<size_t>(chip_.size(), 0x200000u));
+  if (addr < 0x01000000u) return nullptr;
+  if (!local_.empty()) {
+    if (uint8_t* p = in(local_.data(), 0x08000000u, local_.size())) return p;
+  }
+  if (!a3000_ram_.empty()) {
+    if (uint8_t* p = in(a3000_ram_.data(), 0x08000000u - static_cast<uint32_t>(a3000_ram_.size()), a3000_ram_.size()))
+      return p;
+  }
+  if (uint8_t* p = high_chip_ptr(addr, n)) return p;
+  return z3_ptr(addr, n);
+}
+
+// Does the transfer that an IOStdReq asks for: see guest/aaamodes/scsi64.c.
+void Machine::scsi_disk_transfer(int unit, uint32_t io) {
+  const auto get = [&](uint32_t a) {
+    return (uint32_t{read8(a)} << 24) | (uint32_t{read8(a + 1)} << 16) | (uint32_t{read8(a + 2)} << 8) | read8(a + 3);
+  };
+  const uint16_t cmd = static_cast<uint16_t>((read8(io + 28) << 8) | read8(io + 29));
+  const bool wide = cmd >= 24;  // TD64 and NSD: the upper half of the offset is in io_Actual
+  const uint64_t off = (wide ? uint64_t{get(io + 32)} << 32 : 0) | get(io + 44);
+  const bool write = cmd == 3 || cmd == 11 || cmd == 25 || cmd == 27 || cmd == 0xC001 || cmd == 0xC003;
+  const bool seek = cmd == 10 || cmd == 26 || cmd == 0xC002;
+  const uint32_t length = seek ? 0 : get(io + 36);
+  const uint32_t data = get(io + 40);
+  int8_t error = 0;
+  uint32_t done = 0;
+  if ((length & 511u) != 0) error = -4;  // IOERR_BADLENGTH
+  if (uint8_t* ram = ram_span(data, length); ram && length != 0 && error == 0) {
+    error = gvp_.transfer_target(unit, off, ram, length, write);
+    if (error == 0) done = length;
+  } else {
+    // Seeks, and memory elsewhere, such as a graphics card's.
+    std::vector<uint8_t> piece(std::min<uint32_t>(length, 65536));
+    do {
+      const uint32_t n = std::min<uint32_t>(length - done, 65536);
+      if (error == 0 && write) {
+        for (uint32_t i = 0; i < n; ++i) piece[i] = read8(data + done + i);
+      }
+      if (error == 0) error = gvp_.transfer_target(unit, off + done, piece.data(), n, write);
+      if (error != 0) break;
+      if (!write) {
+        for (uint32_t i = 0; i < n; ++i) write8(data + done + i, piece[i]);
+      }
+      done += n;
+    } while (done < length);
+  }
+  for (uint32_t i = 0; i < 4; ++i) write8(io + 32 + i, static_cast<uint8_t>(done >> (24 - 8 * i)));
+  write8(io + 31, static_cast<uint8_t>(error));
 }
 
 Machine::MemoryRegionProps Machine::memory_region_props(uint32_t addr) const {
@@ -7497,10 +7591,7 @@ Machine::MemoryRegionProps Machine::memory_region_props(uint32_t addr) const {
     return p;
   }
 
-  if (!z3_ram_.empty() &&
-      ((addr >= 0x10000000u && addr - 0x10000000u < z3_32_size()) ||
-       (ram_exp_.base_addr() >= 0x10000000u && addr >= ram_exp_.base_addr() &&
-        addr - ram_exp_.base_addr() < z3_32_size()))) {
+  if (const_cast<Machine*>(this)->z3_ptr(addr, 1) != nullptr) {
     p.name = cfg_.aaa ? "68060-64 Fast RAM (4 GB / Zorro III)" : "Zorro III 32-Bit Fast RAM";
     p.base_addr = (ram_exp_.base_addr() >= 0x10000000u) ? ram_exp_.base_addr() : 0x40000000u;
     p.size_kb = static_cast<uint32_t>(z3_ram_.size() / 1024u);

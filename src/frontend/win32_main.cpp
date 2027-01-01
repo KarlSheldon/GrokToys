@@ -42,6 +42,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -771,15 +772,19 @@ int g_mouse_dy = 0;
 // synchronized to Paula's exact sample rate (~44,336.19 Hz PAL / ~44,744.31 Hz NTSC).
 struct WasapiOut {
   static constexpr size_t kRingCap = 16384;
+  struct Pair {
+    int16_t l = 0;
+    int16_t r = 0;
+  };
   CRITICAL_SECTION cs{};
-  int16_t ring[kRingCap]{};
+  Pair ring[kRingCap]{};
   size_t rpos = 0;
   size_t wpos = 0;
   size_t count = 0;
   double src_rate = 3546895.0 / 80.0;
   double phase = 0.0;
-  int16_t s0 = 0;
-  int16_t s1 = 0;
+  Pair s0;
+  Pair s1;
   bool primed = false;
   HANDLE stop = nullptr;
   HANDLE thread = nullptr;
@@ -802,14 +807,16 @@ struct WasapiOut {
     LeaveCriticalSection(&cs);
   }
 
+  // pcm holds left/right pairs.
   void submit(const std::vector<int16_t>& pcm, double rate = 3546895.0 / 80.0) {
     if (!ready || pcm.empty()) return;
     EnterCriticalSection(&cs);
     if (rate > 8000.0) src_rate = rate;
     // Cap queued audio to ~90 ms (~4000 samples) so latency stays tight after turbo bursts.
     const size_t max_keep = 4096;
-    if (count + pcm.size() > max_keep) {
-      size_t drop = (count + pcm.size()) - max_keep;
+    const size_t pairs = pcm.size() / 2;
+    if (count + pairs > max_keep) {
+      size_t drop = (count + pairs) - max_keep;
       if (drop >= count) {
         rpos = wpos = count = 0;
       } else {
@@ -817,8 +824,8 @@ struct WasapiOut {
         count -= drop;
       }
     }
-    for (int16_t v : pcm) {
-      ring[wpos] = v;
+    for (size_t i = 0; i < pairs; ++i) {
+      ring[wpos] = {pcm[i * 2], pcm[i * 2 + 1]};
       wpos = (wpos + 1) % kRingCap;
       if (count < kRingCap) {
         ++count;
@@ -844,9 +851,9 @@ struct WasapiOut {
     ready = false;
   }
 
-  int16_t pop_locked() {
+  Pair pop_locked() {
     if (count == 0) return s1;
-    int16_t v = ring[rpos];
+    const Pair v = ring[rpos];
     rpos = (rpos + 1) % kRingCap;
     --count;
     return v;
@@ -907,7 +914,7 @@ struct WasapiOut {
       double step = (src_rate / dst_rate) * adj;
 
       for (UINT32 i = 0; i < want; ++i) {
-        int16_t s = 0;
+        Pair s;
         if (primed) {
           while (phase >= 1.0) {
             phase -= 1.0;
@@ -917,27 +924,25 @@ struct WasapiOut {
             } else {
               // Buffer ran dry (e.g. paused); decay smoothly toward 0 to avoid clicks or loops.
               s0 = s1;
-              s1 = static_cast<int16_t>((static_cast<int>(s1) * 248) >> 8);
-              if (s1 > -4 && s1 < 4) {
-                s0 = s1 = 0;
+              s1 = {static_cast<int16_t>(s1.l * 31 / 32), static_cast<int16_t>(s1.r * 31 / 32)};
+              if (std::abs(s1.l) < 4 && std::abs(s1.r) < 4) {
+                s0 = s1 = {};
                 primed = false;
               }
             }
           }
-          double interp = static_cast<double>(s0) + (static_cast<double>(s1) - static_cast<double>(s0)) * phase;
-          int si = static_cast<int>(interp);
-          if (si > 32767) si = 32767;
-          if (si < -32768) si = -32768;
-          s = static_cast<int16_t>(si);
+          s.l = static_cast<int16_t>(s0.l + (s1.l - s0.l) * phase);
+          s.r = static_cast<int16_t>(s0.r + (s1.r - s0.r) * phase);
           phase += step;
         }
+        // Left and right go to the first two speakers, and alternate after that.
+        if (ch == 1) s.l = static_cast<int16_t>((s.l + s.r) / 2);
         if (flt) {
-          float v = s / 32768.0f;
           float* o = reinterpret_cast<float*>(data) + i * ch;
-          for (int c = 0; c < ch; ++c) o[c] = v;
+          for (int c = 0; c < ch; ++c) o[c] = ((c & 1) ? s.r : s.l) / 32768.0f;
         } else {
           int16_t* o = reinterpret_cast<int16_t*>(data) + i * ch;
-          for (int c = 0; c < ch; ++c) o[c] = s;
+          for (int c = 0; c < ch; ++c) o[c] = (c & 1) ? s.r : s.l;
         }
       }
       LeaveCriticalSection(&cs);
@@ -1169,7 +1174,7 @@ struct RomSlot {
 };
 
 RomSlot rom_slots(a500::Config& cfg, int i) {
-  static const wchar_t* titles[5] = {L"Kickstart / AROS", L"Extended ROM", L"HD8+ boot ROM", L"A530 boot ROM",
+  static const wchar_t* titles[5] = {L"Kickstart", L"Extended ROM", L"HD8+ boot ROM", L"A530 boot ROM",
                                      L"PC286 BIOS"};
   std::string* paths[5] = {&cfg.kickstart, &cfg.ext_rom, &cfg.boot_rom, &cfg.a530_rom, &cfg.pc_bios};
   a500::RomKind kinds[5] = {a500::RomKind::Kickstart, a500::RomKind::Extended, a500::RomKind::Boot,
@@ -1206,6 +1211,20 @@ std::string resolve_asset(const char* primary, const char* fallback = nullptr) {
   if (!found.empty()) return found;
   fs::path p(widen(primary));
   return narrow((p.is_absolute() ? p : (base / p)).wstring());
+}
+
+// The first of these files that exists; empty when there is none.
+std::string first_asset(std::initializer_list<const char*> names) {
+  for (const char* name : names) {
+    std::string found = resolve_asset(name);
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(widen(found), ec)) return found;
+  }
+  return "";
+}
+
+std::string find_workbench_disk() {
+  return first_asset({"media/aaa_wb31_100gb.hdz", "aaa_wb31_100gb.hdz", "media/aaa_wb31_100gb.hdf", "aaa_wb31_100gb.hdf"});
 }
 
 std::string resolve_if_relative(const std::string& p) {
@@ -1525,6 +1544,9 @@ void write_cfg_to_stream(std::ostream& o, int model_id) {
   o << "a3000_accel_ram_mb=" << g_cfg.a3000_accel_ram_mb << "\n";
   o << "a4000=" << g_cfg.a4000 << "\n";
   o << "a4000_ram_mb=" << g_cfg.a4000_ram_mb << "\n";
+  o << "aaa=" << (g_cfg.aaa ? 1 : 0) << "\n";
+  o << "cpu64=" << (g_cfg.cpu64 ? 1 : 0) << "\n";
+  o << "aaa_modes_patch=" << (g_cfg.aaa_modes_patch ? 1 : 0) << "\n";
   o << "a4000_accel=" << g_cfg.a4000_accel << "\n";
   o << "a4000_accel_mhz=" << g_cfg.a4000_accel_mhz << "\n";
   o << "a4000_accel_ram_mb=" << g_cfg.a4000_accel_ram_mb << "\n";
@@ -1738,6 +1760,9 @@ void read_cfg_from_stream(std::istream& in) {
     else if (k == "a3000_accel_ram_mb") g_cfg.a3000_accel_ram_mb = std::stoi(v);
     else if (k == "a4000") g_cfg.a4000 = std::stoi(v);
     else if (k == "a4000_ram_mb") g_cfg.a4000_ram_mb = std::stoi(v);
+    else if (k == "aaa") g_cfg.aaa = std::stoi(v) != 0;
+    else if (k == "cpu64") g_cfg.cpu64 = std::stoi(v) != 0;
+    else if (k == "aaa_modes_patch") g_cfg.aaa_modes_patch = std::stoi(v) != 0;
     else if (k == "a4000_accel") g_cfg.a4000_accel = std::stoi(v);
     else if (k == "a4000_accel_mhz") g_cfg.a4000_accel_mhz = std::stoi(v);
     else if (k == "a4000_accel_ram_mb") g_cfg.a4000_accel_ram_mb = std::stoi(v);
@@ -1937,6 +1962,8 @@ bool load_snapshot_from_file(const std::string& path) {
   std::ifstream in(widen(path));
   if (!in) return false;
   g_cfg = a500::Config{};
+  g_cfg.aaa = true;  // snapshots saved before these keys existed do not name them
+  g_cfg.cpu64 = true;
   g_cfg.a1000 = false;
   g_cfg.a500_plus = false;
   g_cfg.a600 = false;
@@ -1976,6 +2003,11 @@ bool load_model_profile(int model_id) {
 }
 
 bool g_prn_pdf_dialog = true;
+
+void report_hd_image_error(HWND owner) {
+  if (!g_mac || g_mac->hd_image_error().empty()) return;
+  MessageBoxW(owner, widen(g_mac->hd_image_error()).c_str(), L"Hard Drives", MB_OK | MB_ICONWARNING);
+}
 
 void rebuild() {
   if (g_cfg.bridge_card > 0) {
@@ -2031,6 +2063,13 @@ void rebuild() {
   };
   g_print = std::make_unique<a500::PrintSpool>(pc);
   g_mac = std::make_unique<a500::Machine>(g_cfg);
+  if (g_mac->aaa_disk_report().applied) {
+    // First launch: also leave copies of the AAA tools and the readme on the PC side.
+    const std::filesystem::path patches = exe_dir() / "media" / "patches";
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(patches / "AAABoing", ec);
+    if (ec || size != a500::aaa_boing_demo().size()) a500::write_aaa_os_patches(patches.string());
+  }
   if (g_mac->rtg().enabled() && g_cfg.rtg_card == 0) {
     g_cfg.rtg_card = g_mac->rtg().card_id();
   }
@@ -2044,6 +2083,7 @@ void rebuild() {
   update_window_title();
   sync_disks_window();
   a500::expwin::refresh_bridge_console();
+  report_hd_image_error(g_hwnd);
 }
 
 LARGE_INTEGER g_qpc_freq{};
@@ -2213,7 +2253,7 @@ void step_realtime_emulation(HWND hwnd) {
     poll_gamepad_input();
     flush_mouse_delta();
     g_mac->run_frame();
-    g_audio.submit(g_mac->audio(), g_mac->audio_sample_rate());
+    g_audio.submit(g_mac->audio_stereo(), g_mac->audio_sample_rate());
     ++stepped;
     if (g_mac->debug_bp_hit()) {
       a500::asmide::notify_emulation_step();
@@ -3893,14 +3933,14 @@ void handle_dropped_files(HWND owner, HDROP hdrop, int preferred_floppy_unit) {
         sync_storage_menus();
         sync_disks_window();
       }
-    } else if (ext == ".hdf") {
+    } else if (ext == ".hdf" || ext == ".hdz") {
       if (g_cfg.cdtv || g_cfg.cd32) {
         MessageBoxW(owner,
                     g_cfg.cd32 ? L"Amiga CD32 does not have a hard drive option."
                                : L"Amiga CDTV does not have a hard drive option.",
                     L"Hard Drives", MB_OK | MB_ICONINFORMATION);
       } else {
-        // Attach dropped .HDF live without resetting the machine.
+        // Attach dropped .HDF / .HDZ live without resetting the machine.
         int slot = 0;
         if (!g_cfg.hdf.empty() &&
             (g_cfg.a600 || g_cfg.a1200 || g_cfg.walker || g_cfg.a4000 != 0 || g_cfg.a3000 != 0 || g_cfg.a2500 != 0)) {
@@ -3916,6 +3956,7 @@ void handle_dropped_files(HWND owner, HDROP hdrop, int preferred_floppy_unit) {
         }
         if (g_mac) {
           g_mac->attach_hd_live(slot, path, slot == 0 ? g_cfg.hd0_ro : g_cfg.hd1_ro);
+          report_hd_image_error(owner);
         }
         save_roms();
         check_ram_menu();
@@ -4341,6 +4382,9 @@ void paint(HWND hwnd) {
   } else if (g_mac->showing_rtg_output()) {
     a500::resample_box(g_mac->framebuffer(), g_mac->fb_width(), g_mac->fb_height(),
                        g_scaled.data(), crt_w, crt_h, &g_resample_scratch);
+  } else if (!picture_dirty() && g_mac->aaa_active() && g_mac->aaa_chipset().display_active()) {
+    a500::resample_box(g_mac->framebuffer(), g_mac->fb_width(), g_mac->fb_height(),
+                       g_scaled.data(), crt_w, crt_h, &g_resample_scratch);
   } else if (!picture_dirty()) {
     const auto& cs = g_mac->chipset();
     a500::resample_box(cs.framebuffer(), cs.fb_width(), cs.fb_height(),
@@ -4544,7 +4588,6 @@ void paint(HWND hwnd) {
       x += 54;
     }
     std::wstring cpu = widen(g_mac->cpu_label());
-    TextOutW(mem, x + 8, view_h + 8, cpu.c_str(), static_cast<int>(cpu.size()));
     auto memsize = [](wchar_t* dst, int kb) {
       if (kb >= 1024 && (kb % 1024) == 0) wsprintfW(dst, L"%dM", kb / 1024);
       else wsprintfW(dst, L"%dK", kb);
@@ -4558,6 +4601,9 @@ void paint(HWND hwnd) {
     SIZE sz{};
     GetTextExtentPoint32W(mem, mems, lstrlenW(mems), &sz);
     TextOutW(mem, rc.right - sz.cx - 10, view_h + 8, mems, lstrlenW(mems));
+    RECT label{x + 8, view_h + 8, rc.right - sz.cx - 22, rc.bottom};
+    if (label.right > label.left)
+      DrawTextW(mem, cpu.c_str(), static_cast<int>(cpu.size()), &label, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   }
   BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
   SelectObject(mem, oldbmp);
@@ -4897,7 +4943,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         PostQuitMessage(0);
       }
       else if (id == kIdLoadRom) {
-        auto p = open_file(hwnd, L"Kickstart / AROS ROM\0*.bin;*.rom\0All\0*.*\0");
+        auto p = open_file(hwnd, L"Kickstart ROM\0*.bin;*.rom\0All\0*.*\0");
         if (!p.empty()) { g_cfg.kickstart = p; save_roms(); check_ram_menu(); rebuild(); }
       } else if (id == kIdLoadExt) {
         auto p = open_file(hwnd, L"Extended ROM\0*.bin;*.rom\0All\0*.*\0");
@@ -4940,7 +4986,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                  : L"Amiga CDTV does not have a hard drive option.",
                       L"Hard Drives", MB_OK | MB_ICONINFORMATION);
         } else {
-          auto p = open_file(hwnd, L"Hardfile\0*.hdf;*.img\0All\0*.*\0");
+          auto p = open_file(hwnd, L"Hardfile\0*.hdf;*.hdz;*.img\0All\0*.*\0");
           if (!p.empty()) { g_cfg.hdf = p; save_roms(); check_ram_menu(); rebuild(); }
         }
       } else if (id == kIdLoadBoot) {
@@ -5215,7 +5261,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                       L"GVP HD8+ and GVP A530 support 1 hard drive only (HD0 at SCSI ID 0; no CD-ROM).",
                       L"Hard Drives", MB_OK | MB_ICONINFORMATION);
         } else {
-          std::string p = open_file(hwnd, L"Hardfile (*.hdf;*.img)\0*.hdf;*.img\0All files\0*.*\0");
+          std::string p = open_file(hwnd, L"Hardfile (*.hdf;*.hdz;*.img)\0*.hdf;*.hdz;*.img\0All files\0*.*\0");
           if (!p.empty()) {
             const bool had_hd = !g_cfg.hdf.empty() || !g_cfg.hd1.empty();
             if (slot == 0) g_cfg.hdf = p;
@@ -6553,7 +6599,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         check_ram_menu();
         rebuild();
       } else if (id == kIdScsiHd0Attach || id == kIdScsiHd1Attach) {
-        std::string p = open_file(hwnd, L"SCSI Hard Disk (*.hdf;*.img)\0*.hdf;*.img\0All files\0*.*\0");
+        std::string p = open_file(hwnd, L"SCSI Hard Disk (*.hdf;*.hdz;*.img)\0*.hdf;*.hdz;*.img\0All files\0*.*\0");
         if (!p.empty()) {
           if (id == kIdScsiHd0Attach) g_cfg.scsi_hd0 = p;
           else g_cfg.scsi_hd1 = p;
@@ -6859,9 +6905,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             rebuild();
           }
         }
-      } else if (id >= kIdRomBuilt && id < kIdRomBuilt + 5) {
-        const char* built[5] = {"roms/aros/aros-amiga-m68k-rom.bin", "roms/aros/aros-amiga-m68k-ext.bin",
-                                "roms/guru/gururomgvp.bin", "roms/guru/gururomgvp.bin", ""};
+      } else if (id >= kIdRomBuilt + 2 && id < kIdRomBuilt + 5) {
+        const char* built[5] = {"", "", "roms/guru/gururomgvp.bin", "roms/guru/gururomgvp.bin", ""};
         *rom_slots(g_cfg, id - kIdRomBuilt).path = resolve_if_relative(built[id - kIdRomBuilt]);
         save_roms();
         rebuild();
@@ -7689,7 +7734,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_frame_accum = 0.0;
           }
           if (g_mac && !g_mac->audio().empty()) {
-            g_audio.submit(g_mac->audio(), g_mac->audio_sample_rate());
+            g_audio.submit(g_mac->audio_stereo(), g_mac->audio_sample_rate());
           }
           if (hwnd) {
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -8268,7 +8313,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 HMENU make_menu() {
   HMENU bar = CreateMenu();
   HMENU file = CreateMenu();
-  AppendMenuW(file, MF_STRING, kIdLoadRom, L"Load Kickstart / AROS ROM...");
+  AppendMenuW(file, MF_STRING, kIdLoadRom, L"Load Kickstart ROM...");
   AppendMenuW(file, MF_STRING, kIdLoadExt, L"Load extended ROM...");
   AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(file, MF_STRING, kIdInsert0, L"Insert ADF / Mount .LHA in DF0...");
@@ -9052,13 +9097,13 @@ HMENU make_menu() {
   AppendMenuW(roms, MF_STRING, kIdRomKick31_A4000T, L"Kickstart 3.1 (40.70, A4000T Tower)");
   AppendMenuW(roms, MF_STRING, kIdRomKick32_Walker, L"Kickstart 3.2 (43.1, 10.3.96 — Amiga Walker [PROTOTYPE], CRC32 261339F8)");
   AppendMenuW(roms, MF_SEPARATOR, 0, nullptr);
-  const wchar_t* rom_names[5] = {L"Kickstart / AROS", L"Extended", L"HD8+ boot", L"A530 boot", L"PC286 BIOS"};
+  const wchar_t* rom_names[5] = {L"Kickstart", L"Extended", L"HD8+ boot", L"A530 boot", L"PC286 BIOS"};
   for (int i = 0; i < 5; ++i) {
     wchar_t a[64], b[64];
     wsprintfW(a, L"%s...", rom_names[i]);
     wsprintfW(b, L"%s: use built-in", rom_names[i]);
     AppendMenuW(roms, MF_STRING, kIdRomSet + i, a);
-    AppendMenuW(roms, MF_STRING, kIdRomBuilt + i, b);
+    if (i >= 2) AppendMenuW(roms, MF_STRING, kIdRomBuilt + i, b);  // Kickstart and extended ROMs always come from a file
   }
   HMENU tools = CreateMenu();
   AppendMenuW(tools, MF_STRING, kIdOpenAsmIde, L"680x0 Assembler IDE, Disassembler, Machine Code Monitor && Live Debugger...");
@@ -9330,14 +9375,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   g_cfg.commodore_scsi_ctrl = 5;
   g_cfg.a2090 = true;
   g_cfg.hd_floppy = true;
-  g_cfg.kickstart = resolve_asset("media/kick31_a4000_beta.rom", "roms/kick31_a4000.rom");
-  if (g_cfg.kickstart.empty()) {
-    g_cfg.kickstart = resolve_asset("kick31_a4000.rom", "roms/kick.rom");
-  }
+  g_cfg.kickstart = first_asset({"media/kick31_a4000_beta.rom", "roms/kick31_a4000.rom", "kick31_a4000.rom", "roms/kick.rom"});
+  if (g_cfg.kickstart.empty()) g_cfg.kickstart = resolve_asset("media/kick31_a4000_beta.rom");
   g_cfg.ext_rom.clear();
   g_cfg.boot_rom = resolve_asset("roms/guru/gururomgvp.bin");
   g_cfg.a530_rom = resolve_asset("roms/guru/gururomgvp.bin");
-  g_cfg.scsi_hd0 = resolve_asset("media/aaa_wb31_100gb.hdf", "aaa_wb31_100gb.hdf");
+  g_cfg.scsi_hd0 = find_workbench_disk();
   g_cfg.df0 = g_cfg.scsi_hd0.empty() ? resolve_asset("media/wb31_install.adf") : std::string();
   g_cfg.df0_enabled = true;
   g_cfg.df1.clear();
@@ -9350,7 +9393,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   if (!has_snap_on_boot) {
     g_cfg.ntsc = false;  // Default to PAL for all models on startup unless snapshot saved
   }
+  const auto is_file = [](const std::string& path) {
+    std::error_code ec;
+    return !path.empty() && std::filesystem::is_regular_file(widen(path), ec);
+  };
+  // Saved settings can name a Workbench disk that is not there, such as the .hdf of an .hdz.
+  if (g_cfg.aaa && g_cfg.a4000 != 0 && g_cfg.hdf.empty() && !is_file(g_cfg.scsi_hd0)) {
+    if (const std::string disk = find_workbench_disk(); !disk.empty()) g_cfg.scsi_hd0 = disk;
+  }
   rebuild();
+  // With a ROM and a hard disk the Amiga boots at once; otherwise the start screen waits.
+  const bool boot_now = is_file(g_cfg.kickstart) && (is_file(g_cfg.scsi_hd0) || is_file(g_cfg.hdf)) &&
+                        g_mac->hd_image_error().empty();
   g_audio.start();
 
   HICON h_icon_big = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(101), IMAGE_ICON,
@@ -9373,7 +9427,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   if (!has_snap_on_boot) {
     g_video.bezel = true;  // Ensure Commodore 1084 monitor bezel is displayed on startup unless snapshot saved
   }
-  g_startup_screen = true;
+  g_startup_screen = !boot_now;
   g_startup_t0_ms = GetTickCount64();
   g_menu = make_menu();
   check_ram_menu();
@@ -9396,7 +9450,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   QueryPerformanceCounter(&g_qpc_last);
   SetTimer(g_hwnd, 1, 10, nullptr);
   ShowWindow(g_hwnd, show);
-  a500::splash::play_mac_startup_chime();
+  if (g_startup_screen) a500::splash::play_mac_startup_chime();
   MSG msg{};
   ULONGLONG last_paint_ms = GetTickCount64();
   for (;;) {
@@ -9420,7 +9474,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       ULONGLONG now = GetTickCount64();
       if (g_mac && (now - last_paint_ms >= 16 || !g_mac->turbo_io_active())) {
         last_paint_ms = now;
-        g_audio.submit(g_mac->audio(), g_mac->audio_sample_rate());
+        g_audio.submit(g_mac->audio_stereo(), g_mac->audio_sample_rate());
         InvalidateRect(g_hwnd, nullptr, FALSE);
         sync_disks_window();
         UpdateWindow(g_hwnd);

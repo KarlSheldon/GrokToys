@@ -2,6 +2,8 @@
 
 #include "a500/a3000_hw.hpp"
 #include "a500/aaa.hpp"
+#include "a500/aaa_disk_patch.hpp"
+#include "a500/aaa_patch.hpp"
 #include "a500/bsdsocket.hpp"
 #include "a500/bus.hpp"
 #include "a500/chipset.hpp"
@@ -184,6 +186,7 @@ struct Config {
   int a4000 = 0;
   bool aaa = false;              // AAA/Nyx chipset (Andrea/Linda/Monica/Mary) in place of AGA
   bool cpu64 = false;            // 68060-64 extensions: 64-bit data paths and extra opcodes
+  bool aaa_modes_patch = true;   // add the native AAA/Nyx screen modes to Kickstart and the boot disk
   int aaa_chip_mb = 16;          // AAA Chip RAM: 2 MB compatibility or 16 MB VRAM-class
   int aaa_fast_mb = 4096;        // CPU Fast RAM for the AAA machine (up to 4 GB)
   int a4000_ram_mb = 16;          // 2, 4, 8, 16 MB motherboard 32-bit Fast RAM at $07000000..$07FFFFFF
@@ -348,9 +351,15 @@ class Machine : public Bus {
   bool cpu_64bit() const override { return cfg_.cpu64; }
   uint64_t fast64_base() const override;
   uint64_t fast64_size() const override;
-  uint64_t read64_ext(uint64_t addr) override;
-  void write64_ext(uint64_t addr, uint64_t value) override;
-  size_t z3_32_size() const;
+  uint8_t* fast64_ptr(uint64_t addr, uint64_t bytes) override;
+  uint64_t fast64_private_base() const override;
+  size_t z3_32_size() const;  // how much of it the 32-bit bus sees
+  uint8_t* z3_ptr(uint32_t addr, size_t bytes);
+  uint8_t* high_chip_ptr(uint32_t addr, size_t bytes);
+  void unmap_large_ram();
+  uint8_t z3_piece_[128]{};  // by 16 MB area: number of the piece of z3_ram_ there, from 1
+  uint32_t z3_pieces_ = 0;
+  bool high_chip_managed_ = false;
   CpuModel cpu_model() const override {
     switch (cfg_.cpu_override) {
       case 1:  return CpuModel::M68000;
@@ -565,7 +574,13 @@ class Machine : public Bus {
   Chipset& chipset() { return chipset_; }
   AaaChipset& aaa_chipset() { return aaa_; }
   bool aaa_active() const { return cfg_.aaa; }
+  bool has_genlock() const { return sys_board_.has_laserdisc(); }
+  const AaaPatchReport& aaa_patch_report() const { return aaa_patch_; }
+  const AaaDiskReport& aaa_disk_report() const { return aaa_disk_; }
+  // Why a compressed hard disk image could not be opened; empty when all is well.
+  const std::string& hd_image_error() const { return hd_image_error_; }
   uint8_t chip_dma_read8(uint32_t addr) const;
+  const uint8_t* chip_dma_span(uint32_t addr, size_t bytes) const;  // nullptr when it is not in one piece
   const uint32_t* framebuffer() const;
   int fb_width() const;
   int fb_height() const;
@@ -1034,9 +1049,14 @@ class Machine : public Bus {
     int exec_priority = 0;
   };
   uint32_t agnus_dma_mask() const;
+  uint32_t large_ram_info() const;  // AAA register $DFF498
+  void map_large_ram(uint32_t request);
   bool is_chip_dma_accessible(uint32_t addr) const;
   bool is_zorro2_dma_accessible(uint32_t addr) const;
-  bool is_dma32_accessible(uint32_t addr) const;
+  bool is_dma32_accessible(uint32_t addr);
+  // Host memory behind n bytes of plain RAM, or null when they are not all in one RAM area.
+  uint8_t* ram_span(uint32_t addr, size_t n);
+  void scsi_disk_transfer(int unit, uint32_t io);
   MemoryRegionProps memory_region_props(uint32_t addr) const;
   std::vector<MemoryRegionProps> active_memory_regions() const;
   std::string memory_architecture_summary() const;
@@ -1044,6 +1064,8 @@ class Machine : public Bus {
   int speed_mode() const { return cfg_.cpu_mhz >= 28 ? 2 : (cfg_.cpu_mhz >= 14 ? 1 : 0); }
   // Mono samples for the frame just completed, about 44.3 kHz (PAL) / 44.7 kHz (NTSC).
   const std::vector<int16_t>& audio() const { return audio_; }
+  // The same frame as left/right pairs. Only Mary differs between the two sides.
+  const std::vector<int16_t>& audio_stereo() const { return audio_stereo_; }
   double audio_sample_rate() const { return chipset_.audio_sample_rate(); }
 
   static std::vector<uint8_t> load_file(const std::string& path);
@@ -1058,6 +1080,8 @@ class Machine : public Bus {
   void install_boot_rom();
   void external_reset();
   void note(const std::string& s);
+  void open_hd_images();
+  std::string open_hd_image_noted(const std::string& path);
   uint8_t rtc_read(uint32_t addr) const;
   void rtc_write(uint32_t addr, uint8_t value);
   void attach_ide(int slot, std::vector<uint8_t> image, bool ro, const std::string& path = "");
@@ -1177,6 +1201,9 @@ class Machine : public Bus {
   M68k cpu_;
   Chipset chipset_;
   AaaChipset aaa_;
+  AaaPatchReport aaa_patch_;
+  AaaDiskReport aaa_disk_;
+  std::string hd_image_error_;
   Cia cia_a_;
   Cia cia_b_;
   Gvp gvp_;
@@ -1226,7 +1253,9 @@ class Machine : public Bus {
   int hd_turbo_frames_ = 0;
   std::deque<uint8_t> key_queue_;
   int key_wait_e_ = 0;
+  void audio_to_stereo();
   std::vector<int16_t> audio_;
+  std::vector<int16_t> audio_stereo_;
   mutable std::vector<uint32_t> disp_fb_;
   mutable std::vector<uint32_t> disp_scratch_;
   mutable bool disp_dirty_ = true;
