@@ -71,6 +71,14 @@ A disk can be attached in one place only. Attaching it somewhere else moves it. 
 
 When the boot disk is damaged, the emulator says so at the start and offers a fresh one from its `.hdz`. The damaged disk is kept under another name. Without `roms/a4091.rom` the Amiga cannot start from SCSI, so the disk is then used on IDE.
 
+## CD-ROM drive
+
+The A4000 has a CD-ROM drive as SCSI unit 2 on the A4091. Use *SCSI CD-ROM > Insert CD* for an `.iso`, `.cue`, `.bin` or `.img` file. The disc appears on the Workbench as `CD0:`. The emulator adds the mount file `DEVS:DOSDrivers/CD0` to the Workbench disk once. A swapped disc appears after about four seconds. Music tracks are not played.
+
+## Which Kickstart
+
+Use the Kickstart 3.1 of the A4000, version 40.68. The one of the A4000T (40.70) does not contain `workbench.library`, and with Workbench disks for the A4000 the screen stays empty. The emulator notices this and uses another Kickstart from the `roms` or `media` folder when there is a suitable one.
+
 ## Compressed hard disks (.hdz)
 
 An `.hdz` is a gzipped `.hdf`. It works wherever a hard disk does: IDE and SCSI, the menus, drag and drop, and `media/aaa_wb31_100gb.hdz`.

@@ -792,6 +792,94 @@ static void test_mary_dma(a500::Machine& mac) {
   aaa.write32(0x4CC, 0);
 }
 
+// The Kickstart 3.1 of the A4000T leaves the Workbench to the disk.
+static void test_kickstart_without_workbench() {
+  namespace fs = std::filesystem;
+  auto t = fake_kickstart();
+  put32(t, 12, (40u << 16) | 70u);
+  expect(a500::kickstart_lacks_workbench(t) && !a500::kickstart_has_workbench_for_a4000(t), "a Kickstart without workbench.library is noticed");
+  auto good = t;
+  const auto resident = [&](size_t at, const char* name) {
+    good[at] = 0x4A;
+    good[at + 1] = 0xFC;
+    put32(good, at + 2, 0x00F80000u + static_cast<uint32_t>(at));
+    put32(good, at + 6, 0x00F80000u + static_cast<uint32_t>(at) + 64);
+    put32(good, at + 14, 0x00F80000u + static_cast<uint32_t>(at) + 32);
+    std::memcpy(good.data() + at + 32, name, std::strlen(name) + 1);
+  };
+  resident(0x5000, "workbench.library");
+  expect(!a500::kickstart_lacks_workbench(good) && !a500::kickstart_has_workbench_for_a4000(good), "a Kickstart for another Amiga is not offered");
+  resident(0x5100, "A4000 bonus");
+  expect(a500::kickstart_has_workbench_for_a4000(good), "a Kickstart for the A4000 is recognised");
+  expect(!a500::kickstart_lacks_workbench({}) && !a500::kickstart_has_workbench_for_a4000({}), "a missing ROM is not judged");
+
+  const fs::path dir = fs::temp_directory_path() / "groktoys_kickstart_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const auto save = [&](const char* name, const std::vector<uint8_t>& d) {
+    std::ofstream(dir / name, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+  };
+  save("a.rom", t);
+  save("b.rom", std::vector<uint8_t>(1000));
+  expect(a500::find_kickstart_with_workbench({(dir / "none").string(), dir.string()}).empty(), "no Kickstart with a Workbench is found when there is none");
+  save("c.rom", good);
+  expect(a500::find_kickstart_with_workbench({(dir / "none").string(), dir.string()}) == (dir / "c.rom").string(), "the Kickstart with a Workbench is found");
+  fs::remove_all(dir);
+}
+
+// The CD-ROM drive, SCSI unit 2 of the A4091.
+static void test_scsi_cdrom() {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "groktoys_cdrom_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const std::string one = (dir / "one.iso").string(), two = (dir / "two.iso").string();
+  a500::create_iso9660(one, "ONE", {{"A.TXT", {1, 2, 3}}});
+  a500::create_iso9660(two, "TWO", {{"B.TXT", {4, 5, 6}}});
+
+  a500::Config cfg;
+  cfg.a4000 = 2;
+  cfg.aaa = true;
+  cfg.cpu_override = 13;
+  cfg.commodore_scsi_ctrl = 5;
+  cfg.a2090 = true;
+  cfg.aaa_fast_mb = 64;
+  cfg.z3_ram_mb = 0;
+  cfg.no_work_disk = true;
+  a500::Machine first(cfg);
+  auto& drive = first.gvp();
+  const auto cmd = [&](std::vector<uint8_t> cdb, std::vector<uint8_t>& in) {
+    cdb.resize(10);
+    return drive.exec_cdrom_cdb(cdb.data(), 10, in);
+  };
+  std::vector<uint8_t> in;
+  expect(cmd({0x12, 0, 0, 0, 36}, in) == 0 && in.size() == 36 && in[0] == 5 && in[1] == 0x80, "the drive says it is a CD-ROM drive");
+  expect(cmd({0x00}, in) == 2 && cmd({0x03, 0, 0, 0, 18}, in) == 0 && in[2] == 2 && in[12] == 0x3A, "an empty drive is not ready");
+  a500::CdRomImage cd;
+  expect(a500::load_cdrom_image(one, cd), "the test CD loads");
+  drive.insert_cdrom(std::move(cd), true);
+  expect(cmd({0x00}, in) == 0 && cmd({0x28, 0, 0, 0, 0, 16, 0, 0, 1, 0}, in) == 0 && in.size() == 2048 && std::memcmp(&in[1], "CD001", 5) == 0,
+         "sectors of 2048 bytes are read");
+  // The driver divides by the geometry, so an answer without one stops the Amiga.
+  expect(cmd({0x1A, 0, 4, 0, 254}, in) == 2 && in.empty() && cmd({0x03, 0, 0, 0, 18}, in) == 0 && in[2] == 5 && in[12] == 0x24,
+         "the drive has no hard disk geometry");
+  expect(cmd({0x1A, 0, 0x3F, 0, 254}, in) == 0 && in.size() > 12, "the pages of a CD-ROM drive are still there");
+  expect(cmd({0x2A, 0, 0, 0, 0, 0, 0, 0, 1}, in) == 2, "the CD cannot be written");
+
+  a500::Machine m(cfg);
+  expect(m.gvp_cdrom_ready() && !m.cdrom_inserted(), "the A4000 with an A4091 has an empty CD-ROM drive");
+  expect(m.insert_cdrom(one) && m.gvp().cdrom_inserted() && m.cdrom_volume_id() == "ONE", "a CD goes into the empty drive at once");
+  expect(m.insert_cdrom(two) && m.cdrom_inserted() && !m.gvp().cdrom_inserted(), "a swapped CD leaves the drive empty first");
+  for (int i = 0; i < 230; ++i) m.run_frame();
+  expect(m.gvp().cdrom_inserted() && m.cdrom_volume_id() == "TWO", "then the new CD is in the drive");
+  m.eject_cdrom();
+  expect(!m.cdrom_inserted() && m.gvp_cdrom_ready(), "the CD is ejected");
+  cfg.cdrom = one;
+  const auto last = std::make_unique<a500::Machine>(cfg);
+  expect(last->gvp().cdrom_inserted(), "a CD from the settings is in the drive at the start");
+  fs::remove_all(dir);
+}
+
 // Compressed hard disk images: unpacking, damage, and a working disk that keeps the changes.
 static void test_damaged_disk() {
   namespace fs = std::filesystem;
@@ -1084,6 +1172,8 @@ int main() {
   test_large_disk();
   test_disk_files();
   test_damaged_disk();
+  test_kickstart_without_workbench();
+  test_scsi_cdrom();
   test_disk_patch();
   test_planar_mode(mac);
   test_scroll_and_sprites(mac);

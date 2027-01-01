@@ -68,6 +68,9 @@ class Gvp {
                           const uint8_t* data_out, size_t out_len,
                           std::vector<uint8_t>& data_in);
 
+  // A command for the CD-ROM drive, from another controller.
+  uint8_t exec_cdrom_cdb(const uint8_t* cdb, int cdb_len, std::vector<uint8_t>& data_in);
+
   // Unconfigured board visible at $E80000. Returns false if the access is not ours.
   bool autoconfig_read(uint32_t addr, uint8_t& value);
   bool autoconfig_write(uint32_t addr, uint8_t value);

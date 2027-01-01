@@ -21,6 +21,8 @@
 #include "a500/disk_file.hpp"
 #include "a500/disk_image.hpp"
 #include "a500/ffs_volume.hpp"
+#include "a500/aaa_disk_patch.hpp"
+#include "a500/aaa_patch.hpp"
 #include "a500/hdz_image.hpp"
 #include "a500/rom_file.hpp"
 #include "a500/machine.hpp"
@@ -1294,6 +1296,39 @@ void offer_disk_repair(std::string& place) {
     return;
   }
   place = source;
+}
+
+void save_roms();
+
+// The Kickstart 3.1 of the A4000T has no workbench.library. With disks for the A4000, the
+// Workbench screen then opens but stays empty.
+void check_kickstart_has_workbench(HWND owner, bool may_switch) {
+  if (!g_cfg.aaa || g_cfg.a4000 == 0) return;
+  const auto missing = [](const std::string& path) {
+    std::ifstream in(std::filesystem::path(widen(path)), std::ios::binary);
+    return a500::kickstart_lacks_workbench({std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()});
+  };
+  if (!missing(g_cfg.kickstart)) return;
+  for (const auto& disk : {g_cfg.hdf, g_cfg.scsi_hd0}) {
+    const std::string file = disk.empty() ? std::string() : a500::current_hd_image(disk);
+    if (!file.empty() && a500::disk_has_workbench_library(file)) return;
+  }
+  const auto name = [](const std::string& path) { return std::filesystem::path(widen(path)).filename().wstring(); };
+  std::wstring text = L"The Kickstart " + name(g_cfg.kickstart) +
+                      L" is the one of the A4000T. It does not contain the Workbench, so the Workbench screen would stay empty.\n\n";
+  const auto folder = [](const char* sub) {
+    const auto s = (exe_dir() / sub).u8string();
+    return std::string(s.begin(), s.end());
+  };
+  const std::string other = may_switch ? a500::find_kickstart_with_workbench({folder("roms"), folder("media")}) : std::string();
+  if (!other.empty()) {
+    text += L"The emulator now uses " + name(other) + L" instead.";
+    g_cfg.kickstart = other;
+    save_roms();
+  } else {
+    text += L"Use the Kickstart 3.1 of the A4000 (version 40.68): copy it into the roms folder as kick31_a4000.rom.";
+  }
+  MessageBoxW(owner, text.c_str(), L"Kickstart", MB_OK | (other.empty() ? MB_ICONWARNING : MB_ICONINFORMATION));
 }
 
 std::string find_workbench_disk() {
@@ -3822,7 +3857,7 @@ void do_insert_cdrom_path(HWND owner, const std::string& path) {
   if (path.empty()) return;
   if (!cdrom_model_ok()) {
     MessageBoxW(owner,
-                L"CD-ROM is supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 2500, and Amiga 3000.\n\nSelect one of those models (or attach a side A570 / A600 hard drive) first.",
+                L"CD-ROM is supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 2500, Amiga 3000, and Amiga 4000.\n\nSelect one of those models (or attach a side A570 / A600 hard drive) first.",
                 L"CD-ROM", MB_OK | MB_ICONINFORMATION);
     return;
   }
@@ -5026,7 +5061,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       else if (id == kIdLoadRom) {
         auto p = open_file(hwnd, L"Kickstart ROM\0*.bin;*.rom\0All\0*.*\0");
-        if (!p.empty()) { g_cfg.kickstart = p; save_roms(); check_ram_menu(); rebuild(); }
+        if (!p.empty()) { g_cfg.kickstart = p; save_roms(); check_ram_menu(); check_kickstart_has_workbench(hwnd, false); rebuild(); }
       } else if (id == kIdLoadExt) {
         auto p = open_file(hwnd, L"Extended ROM\0*.bin;*.rom\0All\0*.*\0");
         if (!p.empty()) { g_cfg.ext_rom = p; save_roms(); rebuild(); }
@@ -5451,7 +5486,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       } else if (id == kIdCdEnabled) {
         if (!cdrom_model_ok()) {
           MessageBoxW(hwnd,
-                      L"CD-ROM is supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 1200HD, Amiga 2500, and Amiga 3000.",
+                      L"CD-ROM is supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 1200HD, Amiga 2500, Amiga 3000, and Amiga 4000.",
                       L"CD-ROM", MB_OK | MB_ICONINFORMATION);
           return 0;
         }
@@ -5479,7 +5514,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         std::wstring msg;
         if (!cdrom_model_ok()) {
           msg = L"CD-ROM: Unavailable on this configuration.\n"
-                L"Supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 1200HD, Amiga 2500, and Amiga 3000.";
+                L"Supported on Amiga CDTV, A500 + A570, Amiga 600HD, Amiga 1200HD, Amiga 2500, Amiga 3000, and Amiga 4000.";
         } else {
           msg += g_cfg.cdrom_enabled ? L"CD-ROM drive: Enabled\n" : L"CD-ROM drive: Disabled\n";
           if (g_cfg.cd32) {
@@ -6939,6 +6974,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_cfg.ext_rom.clear();
         save_roms();
         check_ram_menu();
+        check_kickstart_has_workbench(hwnd, false);
         rebuild();
       } else if (id == kIdFpu) {
         g_cfg.fpu = !g_cfg.fpu;
@@ -8445,6 +8481,10 @@ HMENU make_short_menu() {
   add(scsi, kIdScsiHd1Detach, L"Detach HD1");
   add(scsi, kIdScsiHdRo + 1, L"HD1 read-only");
 
+  HMENU cd = menu(L"SCSI CD-ROM");
+  add(cd, kIdCdInsert, L"Insert CD (.iso, .cue, .bin, .img)...");
+  add(cd, kIdCdEject, L"Eject CD");
+
   HMENU monitor = menu(L"Monitor");
   for (int i = 0; i < kViewResCount; ++i) {
     AppendMenuW(monitor, MF_STRING | (i == kDefaultViewResIdx ? MF_CHECKED : 0), kIdViewResBase + i, kViewRes[i].label);
@@ -9581,6 +9621,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                 L"Hard disks", MB_OK | MB_ICONWARNING);
     std::swap(g_cfg.hdf, g_cfg.scsi_hd0);
   }
+  check_kickstart_has_workbench(nullptr, true);
   a500::settle_hard_disks(g_cfg);  // earlier versions could save the same disk twice
   rebuild();
   // With a ROM and a hard disk the Amiga boots at once; otherwise the start screen waits.

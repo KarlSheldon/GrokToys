@@ -15,6 +15,31 @@ namespace {
 
 constexpr const char* kMarker = "S/AAA-FirstLaunch";
 constexpr const char* kDemoMarker = "S/AAA-BoingDemo";
+constexpr const char* kCdMarker = "S/AAA-CDROM";
+
+// Workbench 3.1 has the CD filesystem but no mount file for it. The A4091 has the drive as unit 2.
+constexpr std::string_view kCdMountFile =
+    "/* The CD-ROM drive, SCSI unit 2 */\n"
+    "FileSystem      = L:CDFileSystem\n"
+    "Device          = scsi.device\n"
+    "Unit            = 2\n"
+    "Flags           = 0\n"
+    "Surfaces        = 1\n"
+    "SectorsPerTrack = 1\n"
+    "SectorSize      = 2048\n"
+    "Mask            = 0x7ffffffe\n"
+    "MaxTransfer     = 0x20000\n"
+    "Reserved        = 0\n"
+    "Interleave      = 0\n"
+    "LowCyl          = 0\n"
+    "HighCyl         = 0\n"
+    "Buffers         = 20\n"
+    "BufMemType      = 1\n"
+    "StackSize       = 4000\n"
+    "Priority        = 10\n"
+    "GlobVec         = -1\n"
+    "DosType         = 0x43443031\n"
+    "Activate        = 1\n";
 
 std::array<uint32_t, 3> amiga_now() {
   constexpr int64_t kAmigaEpoch = 252460800;  // 1 January 1978 in Unix time
@@ -139,6 +164,22 @@ void add_demo(FfsVolume& vol, AaaDiskReport& report) {
   report.message += "; AAABoing demo added";
 }
 
+// The CD-ROM drive as CD0:, once, also on disks that an earlier version set up.
+void add_cdrom(FfsVolume& vol, AaaDiskReport& report) {
+  if (!vol.bitmap_valid() || vol.find(kCdMarker) || !vol.find("L/CDFileSystem") || !vol.find("Devs/DOSDrivers")) return;
+  const auto now = amiga_now();
+  const bool added = vol.add_file("Devs/DOSDrivers/CD0", {kCdMountFile.begin(), kCdMountFile.end()}, 0, now);
+  const std::string note =
+      "GrokToys added the CD-ROM drive DEVS:DOSDrivers/CD0 to this disk.\n"
+      "You can delete it. Delete this file to get it again at the next start.\n";
+  vol.add_file(kCdMarker, {note.begin(), note.end()}, 0, now);
+  vol.commit();
+  if (!added) return;
+  report.added.push_back("Devs/DOSDrivers/CD0");
+  report.applied = true;
+  report.message += "; CD-ROM drive CD0: added";
+}
+
 // Repairs for disks above 4 GB in Workbench's own disk programs, on disks that were set up before
 // too. Only files that are exactly what Commodore shipped are changed.
 void update_disk_tools(FfsVolume& vol, AaaDiskReport& report) {
@@ -159,6 +200,18 @@ void update_disk_tools(FfsVolume& vol, AaaDiskReport& report) {
 }
 
 }  // namespace
+
+bool disk_has_workbench_library(const std::string& hdf_path) {
+  const int partitions = FfsVolume::partition_count(hdf_path);
+  for (int i = 0; i < partitions; ++i) {
+    try {
+      FfsVolume vol(hdf_path, i);
+      if (vol.find("S/Startup-Sequence")) return static_cast<bool>(vol.find("Libs/workbench.library"));
+    } catch (const std::exception&) {
+    }
+  }
+  return false;
+}
 
 std::string format_new_workbench_partitions(const std::string& hdf_path) {
   std::string names;
@@ -185,6 +238,7 @@ AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path) {
     try {
       FfsVolume vol(hdf_path, i);
       add_demo(vol, report);
+      add_cdrom(vol, report);
       update_files(vol, report);
     } catch (const std::exception& e) {
       report.message += std::string("; AAABoing demo not added: ") + e.what();

@@ -1563,6 +1563,11 @@ void Gvp::scsi_execute_cdrom(const uint8_t* cdb, int cdb_len, uint32_t count, in
         add_p0d();
         add_p2a();
       }
+      else if (page != 0x00) {  // such as the geometry of a hard disk: INVALID FIELD IN CDB
+        fifo_.clear();
+        set_sense(5, 0x24, 0x00);
+        break;
+      }
       if (is10) {
         const uint16_t ml = static_cast<uint16_t>(fifo_.size() - 2u);
         fifo_[0] = static_cast<uint8_t>(ml >> 8);
@@ -1600,6 +1605,16 @@ void Gvp::scsi_execute_cdrom(const uint8_t* cdb, int cdb_len, uint32_t count, in
       set_sense(5, 0x20, 0x00);
       break;
   }
+}
+
+uint8_t Gvp::exec_cdrom_cdb(const uint8_t* cdb, int cdb_len, std::vector<uint8_t>& data_in) {
+  if (cdb[0] != 0x00) hit_[kCdRomScsiId] = true;  // drive light, but not for the poll for a new disc
+  fifo_.clear();
+  scsi_execute_cdrom(cdb, cdb_len, 0, cdb[1] >> 5);
+  data_in = std::move(fifo_);
+  fifo_.clear();
+  fifo_in_ = false;
+  return cdb[0] != 0x03 && cdb[0] != 0x12 && sense_key_[kCdRomScsiId] != 0 ? 2 : 0;
 }
 
 uint8_t Gvp::exec_target_cdb(int id, const uint8_t* cdb, int cdb_len,

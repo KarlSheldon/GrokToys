@@ -1180,6 +1180,7 @@ Machine::Machine(Config cfg)
                                      const uint8_t* dout, size_t dlen, std::vector<uint8_t>& din) -> uint8_t {
       if ((target == 0 || target == 1) && gvp_.target_attached(target))
         return gvp_.exec_target_cdb(target, cdb, cdb_len, dout, dlen, din);
+      if (target == 2 && cdrom_on_a4091() && gvp_.cdrom_drive_present()) return gvp_.exec_cdrom_cdb(cdb, cdb_len, din);
       if (target == 2 && mo_drive_.enabled()) return mo_drive_.exec_cdb(cdb, cdb_len, dout, dlen, din);
       if (target == 4 && a3000_scsi_.tape().attached()) return a3000_scsi_.tape().exec_cdb(cdb, cdb_len, dout, dlen, din);
       return 0xFF;
@@ -1315,7 +1316,7 @@ Machine::Machine(Config cfg)
       if (!cfg_.hd1.empty()) attach_ide(1, cfg_.hd1, cfg_.hd1_ro);
     }
   }
-  if (cdrom_supported() && (gvp_.enabled() || cfg_.cd32) && (cfg_.cdrom_enabled || !cfg_.cdrom.empty())) {
+  if (cdrom_supported() && (gvp_.enabled() || cfg_.cd32 || cdrom_on_a4091()) && (cfg_.cdrom_enabled || !cfg_.cdrom.empty())) {
     gvp_.set_cdrom_drive_present(true);
     if (!cfg_.cdrom.empty()) {
       CdRomImage cd;
@@ -6253,7 +6254,7 @@ void Machine::set_cdrom_enabled(bool en) {
     gvp_.set_cdrom_drive_present(false);
     akiko_disc_changed_ = false;
     akiko_audio_playing_ = false;
-  } else if (gvp_.controller_present() || cfg_.cd32) {
+  } else if (cdrom_controller() || cfg_.cd32) {
     gvp_.set_cdrom_drive_present(true);
   }
 }
@@ -6272,7 +6273,13 @@ bool Machine::insert_cdrom(const std::string& path) {
   if (!load_cdrom_image(path, img)) return false;
   cfg_.cdrom = path;
   cfg_.cdrom_enabled = true;
-  if (gvp_.controller_present() || cfg_.cd32) {
+  if (cdrom_on_a4091()) {
+    if (gvp_.cdrom_inserted()) cdrom_empty_frames_ = 0;
+    gvp_.eject_cdrom();
+    gvp_.set_cdrom_drive_present(true);
+    cdrom_next_ = std::move(img);
+    if (cdrom_empty_frames_ >= kCdSwapFrames) run_cdrom_swap();
+  } else if (gvp_.controller_present() || cfg_.cd32) {
     gvp_.insert_cdrom(std::move(img), false);
     if (cfg_.cd32) {
       akiko_disc_changed_ = true;
@@ -6287,6 +6294,16 @@ bool Machine::insert_cdrom(const std::string& path) {
   return true;
 }
 
+void Machine::run_cdrom_swap() {
+  if (gvp_.cdrom_inserted()) return;
+  if (cdrom_empty_frames_ < kCdSwapFrames) {
+    ++cdrom_empty_frames_;
+  } else if (cdrom_next_.valid()) {
+    gvp_.insert_cdrom(std::move(cdrom_next_), false);
+    cdrom_next_ = CdRomImage{};
+  }
+}
+
 void Machine::eject_cdrom() {
   if (sam460_active()) {
     cfg_.cdrom.clear();
@@ -6299,6 +6316,8 @@ void Machine::eject_cdrom() {
     return;
   }
   cfg_.cdrom.clear();
+  cdrom_next_ = CdRomImage{};
+  if (gvp_.cdrom_inserted()) cdrom_empty_frames_ = 0;
   gvp_.eject_cdrom();
   akiko_disc_changed_ = false;
   akiko_audio_playing_ = false;
@@ -6310,12 +6329,12 @@ void Machine::eject_cdrom() {
 
 bool Machine::cdrom_inserted() const {
   if (cfg_.cd32) return cfg_.cdrom_enabled && gvp_.cdrom_inserted();
-  return cdrom_supported() && gvp_.controller_present() && gvp_.cdrom_inserted();
+  return cdrom_supported() && cdrom_controller() && (gvp_.cdrom_inserted() || cdrom_next_.valid());
 }
 
 bool Machine::cdrom_led() const {
   if (cfg_.cd32) return cfg_.cdrom_enabled && (akiko_cd_led_frames_ > 0 || gvp_.cdrom_active());
-  return cdrom_supported() && gvp_.controller_present() && gvp_.cdrom_active();
+  return cdrom_supported() && cdrom_controller() && gvp_.cdrom_active();
 }
 
 const std::string& Machine::cdrom_volume_id() const {
@@ -6622,6 +6641,7 @@ void Machine::audio_to_stereo() {
 }
 
 void Machine::run_frame() {
+  if (cdrom_on_a4091()) run_cdrom_swap();
   if (sam460_active()) {
     sam460_.run_frame();
     audio_.assign(882, 0);

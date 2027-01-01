@@ -689,9 +689,12 @@ class Machine : public Bus {
   Pcmcia& pcmcia() { return pcmcia_; }
   const Pcmcia& pcmcia() const { return pcmcia_; }
   bool save_pcmcia_flash() { return pcmcia_.save_flash(); }
+  // The A4000's A4091 has the CD-ROM drive as SCSI unit 2.
+  bool cdrom_on_a4091() const { return cfg_.a4000 != 0 && a2090_.enabled() && a2090_.is_a4091(); }
+  bool cdrom_controller() const { return gvp_.controller_present() || cdrom_on_a4091(); }
   bool gvp_cdrom_ready() const {
     return cdrom_supported() &&
-           (cfg_.cd32 ? cfg_.cdrom_enabled : (gvp_.controller_present() && gvp_.cdrom_drive_present()));
+           (cfg_.cd32 ? cfg_.cdrom_enabled : (cdrom_controller() && gvp_.cdrom_drive_present()));
   }
   int max_hd_units() const;
   bool hd_present(int slot) const;
@@ -1147,6 +1150,12 @@ class Machine : public Bus {
   uint32_t akiko_cd_count_ = 0;
   uint16_t akiko_cd_cmd_ = 0;
   uint32_t akiko_cfg_ = 0;
+  // The driver of the A4091 polls its CD-ROM drive every three seconds and only notices a disc
+  // after an empty drive, so a swapped disc goes in with a delay.
+  static constexpr int kCdSwapFrames = 220;
+  void run_cdrom_swap();
+  CdRomImage cdrom_next_;
+  int cdrom_empty_frames_ = kCdSwapFrames;
   bool akiko_disc_changed_ = false;
   bool akiko_audio_playing_ = false;
   int akiko_cd_led_frames_ = 0;

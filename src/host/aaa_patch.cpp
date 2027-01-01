@@ -1,11 +1,13 @@
 #include "a500/aaa_patch.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace a500 {
@@ -580,6 +582,14 @@ std::vector<RomResident> scan_residents(const std::vector<uint8_t>& kick) {
   return out;
 }
 
+bool has_resident(const std::vector<RomResident>& all, std::string_view name) {
+  return std::any_of(all.begin(), all.end(), [&](const RomResident& r) { return r.name == name; });
+}
+
+bool is_kickstart_3(const std::vector<uint8_t>& kick) {
+  return kick.size() == 512 * 1024 && ((kick[12] << 8) | kick[13]) >= 39 && ((kick[12] << 8) | kick[13]) <= 40;
+}
+
 // guest/aaamodes/romtag.S: the residents, and the vectors for the filesystem.
 constexpr size_t kModuleResidents[] = {0, 28, 56};
 constexpr uint32_t kModuleVectors = 84;
@@ -750,6 +760,38 @@ AaaPatchReport patch_kickstart_for_aaa(std::vector<uint8_t>& kick) {
   r.message = r.large_disks ? "AAA screen modes, all memory and 64-bit disk access added to Kickstart"
                             : "AAA screen modes and all memory added to Kickstart";
   return r;
+}
+
+bool kickstart_lacks_workbench(const std::vector<uint8_t>& kick) {
+  return is_kickstart_3(kick) && !has_resident(scan_residents(kick), "workbench.library");
+}
+
+bool kickstart_has_workbench_for_a4000(const std::vector<uint8_t>& kick) {
+  if (!is_kickstart_3(kick) || kick[13] != 40) return false;
+  const auto all = scan_residents(kick);
+  return has_resident(all, "workbench.library") && has_resident(all, "A4000 bonus");
+}
+
+std::string find_kickstart_with_workbench(const std::vector<std::string>& folders) {
+  namespace fs = std::filesystem;
+  for (const auto& folder : folders) {
+    std::vector<fs::path> files;
+    std::error_code ec;
+    for (fs::directory_iterator it(fs::path(std::u8string(folder.begin(), folder.end())), ec), end; !ec && it != end; it.increment(ec)) {
+      std::error_code size_ec;
+      if (it->file_size(size_ec) == 512 * 1024 && !size_ec) files.push_back(it->path());
+    }
+    std::sort(files.begin(), files.end());
+    for (const auto& file : files) {
+      std::vector<uint8_t> kick(512 * 1024);
+      std::ifstream in(file, std::ios::binary);
+      if (!in.read(reinterpret_cast<char*>(kick.data()), static_cast<std::streamsize>(kick.size()))) continue;
+      if (!kickstart_has_workbench_for_a4000(kick)) continue;
+      const auto name = file.u8string();
+      return {name.begin(), name.end()};
+    }
+  }
+  return {};
 }
 
 bool write_aaa_os_patches(const std::string& out_dir) {
