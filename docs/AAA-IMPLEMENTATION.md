@@ -71,7 +71,9 @@ The third resident, `guest/aaamodes/scsi64.c`, patches the `scsi.device` of the 
 
 `patch_volume_title` does the same for the title of Workbench's disk windows, which showed only the remainder above 4 GB.
 
-`Gvp::read_target_bytes` corrects the partition table while the guest reads it. It lifts "do not mount" from partitions beyond 4 GB, and the "last disk" flags when another disk follows. The file is not changed by this. A disk image whose file is shorter than its partition table says has its full size, and the file grows when needed.
+`Gvp::read_target_bytes` corrects the partition table while the guest reads it. It lifts "do not mount" from partitions beyond 4 GB, and the "last disk" flags when another disk follows. The file is not changed by this. `Machine::ide_load_sector` does the opposite on the AAA machine: it marks partitions beyond 4 GB "do not mount", because Kickstart's IDE driver would wrap around there.
+
+`DiskFile` is the disk behind an IDE drive: a file with a small write-through cache. `settle_hard_disks` removes a disk that the settings name twice. A disk image whose file is shorter than its partition table says has its full size, and the file grows when needed.
 
 `guest/disktools` has the patches for HDToolBox, Format and Info of Workbench 3.1. `patch_disk_tool` applies them only to files with the expected size and hash.
 

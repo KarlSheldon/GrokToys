@@ -480,6 +480,128 @@ static void test_large_disk() {
   fs::remove_all(dir);
 }
 
+// Disks stay in their files: a large one opens at once, and every write is saved.
+static void test_disk_files() {
+  namespace fs = std::filesystem;
+  const auto dir = fs::temp_directory_path() / "a500-disk-files";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const auto make = [&](const char* name, uint64_t bytes) {
+    const auto path = (dir / name).string();
+    std::ofstream(path, std::ios::binary) << "first";
+    a500::allow_holes(path);
+    fs::resize_file(path, bytes);
+    return path;
+  };
+  const auto at = [](const std::string& path, uint64_t offset) {
+    std::ifstream in(path, std::ios::binary);
+    in.seekg(static_cast<std::streamoff>(offset));
+    return in.get();
+  };
+  constexpr uint64_t kLarge = 55ull << 30;
+  const auto large = make("large.hdf", kLarge), small = make("small.hdf", 2u << 20);
+  {
+    auto disk = a500::DiskFile::open(large, false);
+    std::array<uint8_t, 512> a{}, b{};
+    a.fill(0x5A);
+    const uint64_t last = kLarge / 512 - 1;
+    bool right = disk && disk->size() == kLarge;
+    for (const uint64_t sector : {uint64_t{7}, uint64_t{8388608}, last}) {
+      disk->read_sector(sector, b.data());  // into the cache, which the write has to change too
+      right = right && b[0] == 0 && disk->write_sector(sector, a.data()) && at(large, sector * 512) == 0x5A;
+      disk->read_sector(sector, b.data());
+      right = right && a == b;
+    }
+    disk->read_sector(8388609, b.data());
+    right = right && b[0] == 0 && !disk->write_sector(last + 1, a.data());
+    expect(right, "a 55 GB disk image is read and written in its file");
+    auto locked = a500::DiskFile::open(small, true);
+    expect(locked && locked->read_only() && !locked->write_sector(1, a.data()) && at(small, 512) == 0, "a read-only disk image is not written");
+    expect(!a500::DiskFile::open((dir / "none.hdf").string(), false), "a disk image that is not there does not open");
+  }
+
+  a500::Config cfg;
+  cfg.a4000 = 2;
+  cfg.hdf = large;
+  const auto start = std::chrono::steady_clock::now();
+  {
+    a500::Machine mac(cfg);
+    expect(std::chrono::steady_clock::now() - start < std::chrono::seconds(20) && mac.hd_present(0) && mac.hd_bytes(0) == kLarge,
+           "the IDE controller opens a 55 GB disk without loading it");
+    const auto command = [&](uint32_t sector, uint8_t code) {
+      mac.write8(0xDD202Au, 1);
+      mac.write8(0xDD202Eu, static_cast<uint8_t>(sector));
+      mac.write8(0xDD2032u, static_cast<uint8_t>(sector >> 8));
+      mac.write8(0xDD2036u, static_cast<uint8_t>(sector >> 16));
+      mac.write8(0xDD203Au, static_cast<uint8_t>(0xE0u | (sector >> 24)));
+      mac.write8(0xDD203Eu, code);
+    };
+    const uint32_t sector = 100000000;
+    command(sector, 0x30);
+    for (int i = 0; i < 256; ++i) mac.write16(0xDD2020u, 0xC3C3);
+    expect(at(large, uint64_t{sector} * 512) == 0xC3, "a write over IDE is in the file at once, also beyond 4 GB");
+    command(sector, 0x20);
+    bool right = true;
+    for (int i = 0; i < 256; ++i) right = mac.read16(0xDD2020u) == 0xC3C3 && right;
+    expect(right, "and IDE reads it back");
+  }
+
+  // A partition beyond 4 GB must not be mounted over IDE, whose driver would wrap around.
+  for (const bool far : {false, true}) {
+    const auto path = make(far ? "far.hdf" : "near.hdf", 6ull << 30);
+    std::array<uint8_t, 512> part{};
+    const auto put = [&](size_t o, uint32_t v) {
+      for (int i = 0; i < 4; ++i) part[o + i] = static_cast<uint8_t>(v >> (24 - 8 * i));
+    };
+    std::memcpy(part.data(), "PART", 4);
+    put(4, 64);
+    put(20, 1);
+    put(128 + 3 * 4, 16);
+    put(128 + 5 * 4, 128);
+    put(128 + 10 * 4, far ? 4096 : 4095);
+    a500::DiskFile::open(path, false)->write_sector(1, part.data());
+    a500::Config with_ide;
+    with_ide.aaa = true;
+    with_ide.aaa_fast_mb = 64;
+    with_ide.a4000 = 2;
+    with_ide.hdf = path;
+    a500::Machine ide(with_ide);
+    ide.write8(0xDD202Au, 1);
+    ide.write8(0xDD202Eu, 1);
+    ide.write8(0xDD2032u, 0);
+    ide.write8(0xDD2036u, 0);
+    ide.write8(0xDD203Au, 0xE0);
+    ide.write8(0xDD203Eu, 0x20);
+    std::array<uint16_t, 256> got{};
+    for (auto& word : got) word = ide.read16(0xDD2020u);
+    uint32_t sum = 0;
+    for (int i = 0; i < 128; i += 2) sum += (uint32_t{got[i]} << 16) | got[i + 1];
+    expect(got[11] == (far ? 2 : 1) && (!far || sum == 0), far ? "IDE hides a partition beyond 4 GB" : "IDE leaves a partition up to 4 GB alone");
+  }
+
+  a500::Config aaa;
+  aaa.aaa = true;
+  aaa.a2090 = true;
+  aaa.commodore_scsi_ctrl = 5;
+  aaa.scsi_hd0 = small;
+  auto settled = aaa;
+  settled.hdf = (dir / "." / "small.hdf").string();
+  settled.hd1 = small;
+  settled.scsi_hd1 = small;
+  a500::settle_hard_disks(settled);
+  expect(settled.hdf.empty() && settled.hd1.empty() && settled.scsi_hd1.empty() && settled.scsi_hd0 == small, "a disk is attached only once");
+  settled.hdf = large;
+  a500::settle_hard_disks(settled);
+  expect(settled.hdf == large && settled.scsi_hd0 == small, "a second disk stays on IDE");
+  expect(a500::same_disk("media/x.hdz", "media/x.hdz.unpacked.hdf") && !a500::same_disk("media/x.hdz", "media/y.hdz") && !a500::same_disk("", ""),
+         "an .hdz and its unpacked disk are the same");
+  aaa.aaa_fast_mb = 64;
+  a500::Machine mac(aaa);
+  std::array<uint8_t, 512> block{};
+  block.fill(0x77);
+  expect(mac.gvp().transfer_target(0, 4096, block.data(), 512, true) == 0 && at(small, 4096) == 0x77, "a small SCSI disk saves what is written");
+}
+
 static void test_planar_mode(a500::Machine& mac) {
   const uint32_t C = 0x00DFF000u;
   const uint32_t plane = 0x00040000u, stride = 104;  // 832 pixels wide, 800 shown
@@ -909,6 +1031,7 @@ int main() {
   test_kickstart_patch();
   test_filesystem_patch();
   test_large_disk();
+  test_disk_files();
   test_disk_patch();
   test_planar_mode(mac);
   test_scroll_and_sprites(mac);

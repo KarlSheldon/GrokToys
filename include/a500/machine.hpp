@@ -1,5 +1,6 @@
 #pragma once
 
+#include "a500/disk_file.hpp"
 #include "a500/a3000_hw.hpp"
 #include "a500/aaa.hpp"
 #include "a500/aaa_disk_patch.hpp"
@@ -694,7 +695,9 @@ class Machine : public Bus {
   int max_hd_units() const;
   bool hd_present(int slot) const;
   bool hd_led(int slot) const;
-  uint32_t hd_bytes(int slot) const;
+  uint64_t hd_bytes(int slot) const;
+  // The HD lamps of the AAA machine also show the disks of its A4091.
+  bool hd_on_a4091(int slot) const { return cfg_.aaa && a2090_.enabled() && gvp_.target_attached(slot); }
   bool cdrom_enabled() const { return cfg_.cdrom_enabled; }
   void set_cdrom_enabled(bool en);
   bool insert_cdrom(const std::string& path);
@@ -1084,7 +1087,7 @@ class Machine : public Bus {
   std::string open_hd_image_noted(const std::string& path);
   uint8_t rtc_read(uint32_t addr) const;
   void rtc_write(uint32_t addr, uint8_t value);
-  void attach_ide(int slot, std::vector<uint8_t> image, bool ro, const std::string& path = "");
+  bool attach_ide(int slot, const std::string& path, bool ro);
   void reset_ide();
   bool gayle_irq() const {
     return ide_active() &&
@@ -1161,7 +1164,8 @@ class Machine : public Bus {
   int akiko_c2p_widx_ = 0;
   int akiko_c2p_ridx_ = 0;
   struct IdeDrive {
-    std::vector<uint8_t> data;
+    std::unique_ptr<DiskFile> disk;
+    uint64_t bytes() const { return disk ? disk->size() : 0; }
     std::string path;
     bool ro = false;
     bool active = false;

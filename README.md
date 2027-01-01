@@ -59,8 +59,15 @@ The A4091 SCSI disk can use partitions anywhere on a disk larger than 4 GB. At e
 - Workbench's disk windows show the right free space. On the Workbench disk, `HDToolBox`, `Format` and `Info` are changed to show and format large partitions correctly. This happens only if they are exactly the Workbench 3.1 versions.
 - New partitions: use HDToolBox, then `Format` with `Quick Format`. A full format writes every block and takes long on a large partition.
 - With 512-byte blocks a partition can have at most 133 GB. Above that, set a larger block size in HDToolBox.
-- SCSI is the better choice for large disks. The A4000's IDE port holds the whole image in memory and moves two bytes at a time.
+- Keep disks above 4 GB on SCSI. Kickstart's IDE driver cannot go beyond 4 GB, so on IDE the partitions there stay hidden.
+- Disks stay in their files, on IDE and on SCSI. Only 4 MB is cached for each IDE disk, and every write goes to the file at once.
 - **Do not use a partition beyond 4 GB without these patches** (`aaa_modes_patch=0`, another emulator, or an earlier version of this one). An unpatched system starts again at the beginning of the disk and destroys the Workbench partition. `scripts/make_aaa_disk.py` therefore marks such partitions "do not mount", and only the patched system ignores the mark.
+
+## Menus
+
+The menu bar has Floppy, IDE Hard Disk, SCSI Hard Disk, Monitor and ROM. For the full one, with the other models, expansions and tools, set `all_menus=1` in `a500-roms.ini` while the emulator is closed.
+
+A disk can be attached in one place only. Attaching it somewhere else moves it. The Amiga sees IDE HD1 only when there is an IDE HD0.
 
 ## Compressed hard disks (.hdz)
 
