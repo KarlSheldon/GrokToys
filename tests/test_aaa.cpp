@@ -546,6 +546,9 @@ static void test_disk_files() {
     expect(right, "and IDE reads it back");
   }
 
+  cfg.no_work_disk = true;
+  expect(!a500::Machine(cfg).hd_present(1), "HD1 stays empty when the user detached it");
+
   // A partition beyond 4 GB must not be mounted over IDE, whose driver would wrap around.
   for (const bool far : {false, true}) {
     const auto path = make(far ? "far.hdf" : "near.hdf", 6ull << 30);
@@ -790,6 +793,54 @@ static void test_mary_dma(a500::Machine& mac) {
 }
 
 // Compressed hard disk images: unpacking, damage, and a working disk that keeps the changes.
+static void test_damaged_disk() {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "groktoys_damaged_disk_test";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const std::string hdf = (dir / "disk.hdf").string();
+  const auto d = large_disk();
+  std::ofstream(hdf, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+  a500::allow_holes(hdf);
+  a500::format_blank_partitions(hdf, {1, 2, 3}, 0);
+  uint32_t file = 0;
+  {
+    a500::FfsVolume v(hdf, 0);
+    v.make_dir("S");
+    v.add_file("S/Startup", std::vector<uint8_t>(100000, 65), 0, {1, 2, 3});
+    v.commit();
+    file = v.find("S/Startup").block;
+  }
+  const uint64_t start = 4096, root = (1024ull * 4096 - 1 + 2) / 2;
+  const auto change = [&](uint64_t block, size_t at, uint32_t value) {  // and keep the checksum right
+    std::fstream f(hdf, std::ios::binary | std::ios::in | std::ios::out);
+    std::array<uint8_t, 512> b{};
+    f.seekg(static_cast<std::streamoff>((start + block) * 512));
+    f.read(reinterpret_cast<char*>(b.data()), 512);
+    const auto get = [&](size_t o) { return (uint32_t{b[o]} << 24) | (uint32_t{b[o + 1]} << 16) | (uint32_t{b[o + 2]} << 8) | b[o + 3]; };
+    const auto put = [&](size_t o, uint32_t v) {
+      for (int i = 0; i < 4; ++i) b[o + i] = static_cast<uint8_t>(v >> (24 - 8 * i));
+    };
+    const uint32_t before = get(at);
+    put(at, value);
+    put(20, get(20) + before - value);
+    f.seekp(static_cast<std::streamoff>((start + block) * 512));
+    f.write(reinterpret_cast<const char*>(b.data()), 512);
+    return before;
+  };
+  expect(a500::boot_volume_damage(hdf).empty(), "a good disk is not damaged");
+  change(root, 78 * 4, 0);
+  expect(a500::boot_volume_damage(hdf).empty(), "a disk that was in use when the emulator stopped is not damaged");
+  const uint32_t type = change(file, 0, 0);
+  expect(a500::boot_volume_damage(hdf).starts_with("block " + std::to_string(file)), "a lost file header is found");
+  change(file, 0, type);
+  const uint32_t more = change(file, 126 * 4, 77777);
+  expect(more != 0 && a500::boot_volume_damage(hdf).starts_with("block 77777"), "a lost block list is found");
+  change(file, 126 * 4, more);
+  expect(a500::boot_volume_damage(hdf).empty(), "and the repaired disk is good again");
+  expect(a500::boot_volume_damage((dir / "none.hdf").string()).empty(), "no disk, no damage");
+}
+
 static void test_hdz() {
   namespace fs = std::filesystem;
   // Made by zlib: letters, and zeros around a few digits, in Huffman codes of its own.
@@ -1032,6 +1083,7 @@ int main() {
   test_filesystem_patch();
   test_large_disk();
   test_disk_files();
+  test_damaged_disk();
   test_disk_patch();
   test_planar_mode(mac);
   test_scroll_and_sprites(mac);

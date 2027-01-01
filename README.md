@@ -69,6 +69,8 @@ The menu bar has Floppy, IDE Hard Disk, SCSI Hard Disk, Monitor and ROM. For the
 
 A disk can be attached in one place only. Attaching it somewhere else moves it. The Amiga sees IDE HD1 only when there is an IDE HD0.
 
+When the boot disk is damaged, the emulator says so at the start and offers a fresh one from its `.hdz`. The damaged disk is kept under another name. Without `roms/a4091.rom` the Amiga cannot start from SCSI, so the disk is then used on IDE.
+
 ## Compressed hard disks (.hdz)
 
 An `.hdz` is a gzipped `.hdf`. It works wherever a hard disk does: IDE and SCSI, the menus, drag and drop, and `media/aaa_wb31_100gb.hdz`.

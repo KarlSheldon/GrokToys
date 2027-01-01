@@ -18,7 +18,10 @@
 
 #pragma comment(lib, "ole32.lib")
 
+#include "a500/disk_file.hpp"
 #include "a500/disk_image.hpp"
+#include "a500/ffs_volume.hpp"
+#include "a500/hdz_image.hpp"
 #include "a500/rom_file.hpp"
 #include "a500/machine.hpp"
 #include "a500/chipset.hpp"
@@ -760,7 +763,6 @@ HWND g_hwnd = nullptr;
 HWND g_fx = nullptr;
 HWND g_disks_wnd = nullptr;
 HMENU g_menu = nullptr;
-bool g_work_disk_off = false;  // the user detached HD1, so do not put work.hdf back
 bool g_all_menus = false;  // all_menus=1 in a500-roms.ini: the full menu bar
 bool g_status_bar = true;
 bool g_key_down[128]{};
@@ -1266,6 +1268,34 @@ bool disk_in_use(const std::string& path) {
   return false;
 }
 
+// A disk that AmigaOS cannot start from, usually damaged by an earlier version, would only
+// show a requester. Offer a fresh one from its .hdz, or to leave the disk out.
+void offer_disk_repair(std::string& place) {
+  constexpr std::string_view kWork = ".unpacked.hdf";
+  std::error_code ec;
+  std::string source = place;
+  if (a500::is_unpacked_hd_image(source) && std::filesystem::exists(widen(source.substr(0, source.size() - kWork.size())), ec)) {
+    source.resize(source.size() - kWork.size());
+  }
+  const std::string disk = a500::current_hd_image(source);
+  const std::string damage = disk.empty() ? std::string() : a500::boot_volume_damage(disk);
+  if (damage.empty()) return;
+  const auto name = [](const std::string& path) { return std::filesystem::path(widen(path)).filename().wstring(); };
+  std::wstring text = L"The hard disk " + name(disk) + L" is damaged, and the Amiga cannot start from it (" + widen(damage) + L").\n\n";
+  if (disk == source) {
+    text += L"Start without it? The file is not changed.";
+    if (MessageBoxW(nullptr, text.c_str(), L"Hard disks", MB_YESNO | MB_ICONWARNING) == IDYES) place.clear();
+    return;
+  }
+  text += L"Make a fresh one from " + name(source) + L"? The damaged disk is kept under another name, with the files you saved on it.";
+  if (MessageBoxW(nullptr, text.c_str(), L"Hard disks", MB_YESNO | MB_ICONWARNING) != IDYES) return;
+  if (a500::set_aside_hd_image(source).empty()) {
+    MessageBoxW(nullptr, L"The damaged disk could not be renamed. Another program may be using it.", L"Hard disks", MB_OK | MB_ICONWARNING);
+    return;
+  }
+  place = source;
+}
+
 std::string find_workbench_disk() {
   return first_asset({"media/aaa_wb31_100gb.hdz", "aaa_wb31_100gb.hdz", "media/aaa_wb31_100gb.hdf", "aaa_wb31_100gb.hdf"});
 }
@@ -1589,7 +1619,7 @@ void write_cfg_to_stream(std::ostream& o, int model_id) {
   o << "a4000_ram_mb=" << g_cfg.a4000_ram_mb << "\n";
   o << "aaa=" << (g_cfg.aaa ? 1 : 0) << "\n";
   o << "cpu64=" << (g_cfg.cpu64 ? 1 : 0) << "\n";
-  o << "work_disk_off=" << (g_work_disk_off ? 1 : 0) << "\n";
+  o << "work_disk_off=" << (g_cfg.no_work_disk ? 1 : 0) << "\n";
   o << "all_menus=" << (g_all_menus ? 1 : 0) << "\n";
   o << "aaa_modes_patch=" << (g_cfg.aaa_modes_patch ? 1 : 0) << "\n";
   o << "a4000_accel=" << g_cfg.a4000_accel << "\n";
@@ -1807,7 +1837,7 @@ void read_cfg_from_stream(std::istream& in) {
     else if (k == "a4000_ram_mb") g_cfg.a4000_ram_mb = std::stoi(v);
     else if (k == "aaa") g_cfg.aaa = std::stoi(v) != 0;
     else if (k == "cpu64") g_cfg.cpu64 = std::stoi(v) != 0;
-    else if (k == "work_disk_off") g_work_disk_off = v == "1";
+    else if (k == "work_disk_off") g_cfg.no_work_disk = v == "1";
     else if (k == "all_menus") g_all_menus = v == "1";
     else if (k == "aaa_modes_patch") g_cfg.aaa_modes_patch = std::stoi(v) != 0;
     else if (k == "a4000_accel") g_cfg.a4000_accel = std::stoi(v);
@@ -2070,7 +2100,7 @@ void rebuild() {
     }
   }
   if (!g_cfg.cd32 && !g_cfg.cdtv && (!g_cfg.hdf.empty() || !g_cfg.scsi_hd0.empty()) &&
-      g_cfg.hd1.empty() && g_cfg.scsi_hd1.empty() && !g_work_disk_off) {
+      g_cfg.hd1.empty() && g_cfg.scsi_hd1.empty() && !g_cfg.no_work_disk) {
     g_cfg.hd1 = a500::ensure_work_hdf((exe_dir() / "disks" / "work.hdf").string());
   }
   if (g_exp_staging_mode) {
@@ -4980,7 +5010,7 @@ void apply_model_factory_defaults(int id) {
     g_cfg.slow_ram = false;
   }
   if (!g_cfg.cd32 && !g_cfg.cdtv && (!g_cfg.hdf.empty() || !g_cfg.scsi_hd0.empty()) &&
-      g_cfg.hd1.empty() && g_cfg.scsi_hd1.empty() && !g_work_disk_off) {
+      g_cfg.hd1.empty() && g_cfg.scsi_hd1.empty() && !g_cfg.no_work_disk) {
     g_cfg.hd1 = a500::ensure_work_hdf((exe_dir() / "disks" / "work.hdf").string());
   }
 }
@@ -5336,7 +5366,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int slot = id - kIdHdDetach;
         if (slot == 0) g_cfg.hdf.clear();
         else g_cfg.hd1.clear();
-        if (slot == 1) g_work_disk_off = true;
+        if (slot == 1) g_cfg.no_work_disk = true;
         if (g_cfg.hdf.empty() && g_cfg.hd1.empty()) {
           g_cfg.cdrom_enabled = false;
           g_cfg.cdrom.clear();
@@ -6676,7 +6706,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       } else if (id == kIdScsiHd0Detach || id == kIdScsiHd1Detach) {
         if (id == kIdScsiHd0Detach) g_cfg.scsi_hd0.clear();
         else g_cfg.scsi_hd1.clear();
-        if (id == kIdScsiHd1Detach) g_work_disk_off = true;
+        if (id == kIdScsiHd1Detach) g_cfg.no_work_disk = true;
         save_roms();
         check_ram_menu();
         rebuild();
@@ -9524,6 +9554,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   g_cfg.ntsc = false;
   const bool has_snap_on_boot = std::filesystem::exists(widen(default_snapshot_path())) ||
                                 std::filesystem::exists(exe_dir() / "snapshots" / "default_startup.a500snap");
+  // The machine looks for roms/a4091.rom and others from the current folder, which is another
+  // one when a shortcut starts the emulator.
+  if (std::error_code ec; std::filesystem::exists(exe_dir() / "roms", ec)) std::filesystem::current_path(exe_dir(), ec);
   load_roms();
   if (!has_snap_on_boot) {
     g_cfg.ntsc = false;  // Default to PAL for all models on startup unless snapshot saved
@@ -9532,9 +9565,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     std::error_code ec;
     return !path.empty() && std::filesystem::is_regular_file(widen(path), ec);
   };
+  for (auto* place : {&g_cfg.hdf, &g_cfg.scsi_hd0}) offer_disk_repair(*place);
   // Saved settings can name a Workbench disk that is not there, such as the .hdf of an .hdz.
   if (g_cfg.aaa && g_cfg.a4000 != 0 && g_cfg.hdf.empty() && !is_file(g_cfg.scsi_hd0)) {
-    if (const std::string disk = find_workbench_disk(); !disk.empty()) g_cfg.scsi_hd0 = disk;
+    if (const std::string disk = find_workbench_disk(); !disk.empty()) {
+      g_cfg.scsi_hd0 = disk;
+      offer_disk_repair(g_cfg.scsi_hd0);
+    }
+  }
+  if (g_cfg.aaa && g_cfg.hdf.empty() && !g_cfg.scsi_hd0.empty() && g_cfg.commodore_scsi_ctrl == 5 && first_asset({"roms/a4091.rom"}).empty()) {
+    MessageBoxW(nullptr,
+                L"The file roms\\a4091.rom is missing. Without it the Amiga cannot start from a SCSI hard disk.\n\n"
+                L"The disk is now used on IDE, where only the first 4 GB work. To use all of it, copy a4091.rom into the "
+                L"roms folder, start again and attach the disk under SCSI Hard Disk.",
+                L"Hard disks", MB_OK | MB_ICONWARNING);
+    std::swap(g_cfg.hdf, g_cfg.scsi_hd0);
   }
   a500::settle_hard_disks(g_cfg);  // earlier versions could save the same disk twice
   rebuild();

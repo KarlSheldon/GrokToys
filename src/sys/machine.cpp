@@ -1126,7 +1126,7 @@ Machine::Machine(Config cfg)
     if (!message.empty()) note("AAA: " + message + "\n");
   }
   // Automount the 80 MB FFS-formatted work.hdf (mounted as WORK:) on HD1 for all HD models when HD1 is empty.
-  if (!cfg_.cd32 && !cfg_.cdtv && cfg_.hd1.empty() && cfg_.scsi_hd1.empty()) {
+  if (!cfg_.no_work_disk && !cfg_.cd32 && !cfg_.cdtv && cfg_.hd1.empty() && cfg_.scsi_hd1.empty()) {
     const std::string& boot_hd = !cfg_.hdf.empty() ? cfg_.hdf : cfg_.scsi_hd0;
     if (!boot_hd.empty()) {
       std::error_code ec;

@@ -82,7 +82,30 @@ std::string unpack(const std::string& from, const std::string& to) {  // empty, 
   return ec ? "the unpacked disk does not fit on this drive" : "";
 }
 
+bool is_current(const std::string& path, const std::string& id) {
+  std::error_code ec;
+  const std::string work = path + kSuffix;
+  if (!fs::exists(work, ec)) return false;
+  const std::string from = read_line(path + ".unpacked.id");
+  // Working disks of earlier versions have no id: for those, the newer file counts.
+  return !from.empty() ? from == id : fs::last_write_time(work, ec) >= fs::last_write_time(path, ec);
+}
+
 }  // namespace
+
+std::string current_hd_image(const std::string& path) {
+  const std::string id = path.empty() ? std::string() : identity(path);
+  if (id.empty()) return path;
+  return is_current(path, id) ? path + kSuffix : std::string();
+}
+
+std::string set_aside_hd_image(const std::string& path) {
+  std::error_code ec;
+  std::string old;
+  for (int i = 1; old.empty() || fs::exists(old, ec); ++i) old = path + ".unpacked.old-" + std::to_string(i) + ".hdf";
+  fs::rename(path + kSuffix, old, ec);
+  return ec ? std::string() : fs::path(old).filename().string();
+}
 
 bool is_unpacked_hd_image(const std::string& path) { return path.ends_with(kSuffix); }
 
@@ -101,25 +124,18 @@ HdImage open_hd_image(const std::string& path) {
 
   std::error_code ec;
   const bool have = fs::exists(work, ec);
-  if (have) {
-    const std::string from = read_line(id_file);
-    // Working disks of earlier versions have no id: for those, the newer file counts.
-    const bool same = !from.empty() ? from == id : fs::last_write_time(work, ec) >= fs::last_write_time(path, ec);
-    if (same) {
-      if (from.empty()) remember();
-      image.path = work;
-      return image;
-    }
+  if (is_current(path, id)) {
+    if (read_line(id_file).empty()) remember();
+    image.path = work;
+    return image;
   }
 
   if (const auto error = unpack(path, part); !error.empty()) return fail(error);
   image.message = name + " unpacked to " + fs::path(work).filename().string();
   if (have) {
-    std::string old;
-    for (int i = 1; old.empty() || fs::exists(old, ec); ++i) old = path + ".unpacked.old-" + std::to_string(i) + ".hdf";
-    fs::rename(work, old, ec);
-    if (ec) return fail("the working disk of the previous " + name + " is in use");
-    image.message += "; the disk of the previous one is now " + fs::path(old).filename().string();
+    const std::string old = set_aside_hd_image(path);
+    if (old.empty()) return fail("the working disk of the previous " + name + " is in use");
+    image.message += "; the disk of the previous one is now " + old;
   }
   fs::rename(part, work, ec);
   if (ec) return fail("no file can be written beside it");

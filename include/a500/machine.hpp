@@ -276,6 +276,7 @@ struct Config {
   std::string df3;
   bool df0_enabled = true;
   bool df1_enabled = true;
+  bool no_work_disk = false;  // do not put disks/work.hdf where there is no HD1
   bool df0_protect = false;
   bool df1_protect = false;
   bool df2_protect = false;

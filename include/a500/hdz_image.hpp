@@ -20,6 +20,14 @@ struct HdImage {
 // Any other image comes back as it is.
 HdImage open_hd_image(const std::string& path);
 
+// The working disk that open_hd_image would use for this path, without unpacking anything:
+// the path itself for other images, and empty when a new working disk would be unpacked.
+std::string current_hd_image(const std::string& path);
+
+// Rename the working disk of an .hdz, so that the next open_hd_image unpacks a fresh one.
+// Returns the file name it has now, or nothing when that failed.
+std::string set_aside_hd_image(const std::string& path);
+
 // Whether open_hd_image made this path.
 bool is_unpacked_hd_image(const std::string& path);
 
