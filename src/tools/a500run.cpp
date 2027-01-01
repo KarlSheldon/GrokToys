@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
   }
   cfg.kickstart = arg_str(argc, argv, "--rom", "media/kick31_a4000_beta.rom");
   cfg.scsi_hd0 = arg_str(argc, argv, "--hdf", "");
-  cfg.ext_rom = arg_str(argc, argv, "--ext", "roms/aros/aros-amiga-m68k-ext.bin");
+  cfg.ext_rom = arg_str(argc, argv, "--ext", "");
   cfg.hdf.clear();
   cfg.hd1 = arg_str(argc, argv, "--hd1", "");
   cfg.hd2 = arg_str(argc, argv, "--hd2", "");
@@ -137,7 +137,7 @@ int main(int argc, char** argv) {
             << " DF0=" << (mac.floppy_inserted(0) ? 1 : 0)
             << std::dec << "\n";
   if (mac.cpu().pc == 0) {
-    std::cerr << "ROM did not provide a reset vector. Is the Kickstart/AROS image missing?\n";
+    std::cerr << "ROM did not provide a reset vector. Is the Kickstart image missing?\n";
     return 2;
   }
   for (int i = 0; i < frames && !mac.halted(); ++i) {

@@ -1174,7 +1174,7 @@ struct RomSlot {
 };
 
 RomSlot rom_slots(a500::Config& cfg, int i) {
-  static const wchar_t* titles[5] = {L"Kickstart / AROS", L"Extended ROM", L"HD8+ boot ROM", L"A530 boot ROM",
+  static const wchar_t* titles[5] = {L"Kickstart", L"Extended ROM", L"HD8+ boot ROM", L"A530 boot ROM",
                                      L"PC286 BIOS"};
   std::string* paths[5] = {&cfg.kickstart, &cfg.ext_rom, &cfg.boot_rom, &cfg.a530_rom, &cfg.pc_bios};
   a500::RomKind kinds[5] = {a500::RomKind::Kickstart, a500::RomKind::Extended, a500::RomKind::Boot,
@@ -4588,7 +4588,6 @@ void paint(HWND hwnd) {
       x += 54;
     }
     std::wstring cpu = widen(g_mac->cpu_label());
-    TextOutW(mem, x + 8, view_h + 8, cpu.c_str(), static_cast<int>(cpu.size()));
     auto memsize = [](wchar_t* dst, int kb) {
       if (kb >= 1024 && (kb % 1024) == 0) wsprintfW(dst, L"%dM", kb / 1024);
       else wsprintfW(dst, L"%dK", kb);
@@ -4602,6 +4601,9 @@ void paint(HWND hwnd) {
     SIZE sz{};
     GetTextExtentPoint32W(mem, mems, lstrlenW(mems), &sz);
     TextOutW(mem, rc.right - sz.cx - 10, view_h + 8, mems, lstrlenW(mems));
+    RECT label{x + 8, view_h + 8, rc.right - sz.cx - 22, rc.bottom};
+    if (label.right > label.left)
+      DrawTextW(mem, cpu.c_str(), static_cast<int>(cpu.size()), &label, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   }
   BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
   SelectObject(mem, oldbmp);
@@ -4941,7 +4943,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         PostQuitMessage(0);
       }
       else if (id == kIdLoadRom) {
-        auto p = open_file(hwnd, L"Kickstart / AROS ROM\0*.bin;*.rom\0All\0*.*\0");
+        auto p = open_file(hwnd, L"Kickstart ROM\0*.bin;*.rom\0All\0*.*\0");
         if (!p.empty()) { g_cfg.kickstart = p; save_roms(); check_ram_menu(); rebuild(); }
       } else if (id == kIdLoadExt) {
         auto p = open_file(hwnd, L"Extended ROM\0*.bin;*.rom\0All\0*.*\0");
@@ -6903,9 +6905,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             rebuild();
           }
         }
-      } else if (id >= kIdRomBuilt && id < kIdRomBuilt + 5) {
-        const char* built[5] = {"roms/aros/aros-amiga-m68k-rom.bin", "roms/aros/aros-amiga-m68k-ext.bin",
-                                "roms/guru/gururomgvp.bin", "roms/guru/gururomgvp.bin", ""};
+      } else if (id >= kIdRomBuilt + 2 && id < kIdRomBuilt + 5) {
+        const char* built[5] = {"", "", "roms/guru/gururomgvp.bin", "roms/guru/gururomgvp.bin", ""};
         *rom_slots(g_cfg, id - kIdRomBuilt).path = resolve_if_relative(built[id - kIdRomBuilt]);
         save_roms();
         rebuild();
@@ -8312,7 +8313,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 HMENU make_menu() {
   HMENU bar = CreateMenu();
   HMENU file = CreateMenu();
-  AppendMenuW(file, MF_STRING, kIdLoadRom, L"Load Kickstart / AROS ROM...");
+  AppendMenuW(file, MF_STRING, kIdLoadRom, L"Load Kickstart ROM...");
   AppendMenuW(file, MF_STRING, kIdLoadExt, L"Load extended ROM...");
   AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(file, MF_STRING, kIdInsert0, L"Insert ADF / Mount .LHA in DF0...");
@@ -9096,13 +9097,13 @@ HMENU make_menu() {
   AppendMenuW(roms, MF_STRING, kIdRomKick31_A4000T, L"Kickstart 3.1 (40.70, A4000T Tower)");
   AppendMenuW(roms, MF_STRING, kIdRomKick32_Walker, L"Kickstart 3.2 (43.1, 10.3.96 — Amiga Walker [PROTOTYPE], CRC32 261339F8)");
   AppendMenuW(roms, MF_SEPARATOR, 0, nullptr);
-  const wchar_t* rom_names[5] = {L"Kickstart / AROS", L"Extended", L"HD8+ boot", L"A530 boot", L"PC286 BIOS"};
+  const wchar_t* rom_names[5] = {L"Kickstart", L"Extended", L"HD8+ boot", L"A530 boot", L"PC286 BIOS"};
   for (int i = 0; i < 5; ++i) {
     wchar_t a[64], b[64];
     wsprintfW(a, L"%s...", rom_names[i]);
     wsprintfW(b, L"%s: use built-in", rom_names[i]);
     AppendMenuW(roms, MF_STRING, kIdRomSet + i, a);
-    AppendMenuW(roms, MF_STRING, kIdRomBuilt + i, b);
+    if (i >= 2) AppendMenuW(roms, MF_STRING, kIdRomBuilt + i, b);  // Kickstart and extended ROMs always come from a file
   }
   HMENU tools = CreateMenu();
   AppendMenuW(tools, MF_STRING, kIdOpenAsmIde, L"680x0 Assembler IDE, Disassembler, Machine Code Monitor && Live Debugger...");

@@ -59,7 +59,9 @@ int main() {
   a500::Config cfg;
   cfg.slow_ram = true;
   cfg.gvp_ram_mb = 0;
-  cfg.hdf = "disks/aros-wb.hdf";
+  const auto scsi_disk = std::filesystem::temp_directory_path() / "a500-scsi-test.hdf";
+  expect(a500::create_hdf(scsi_disk.string(), 2, true, false, "Test"), "SCSI test disk made");
+  cfg.hdf = scsi_disk.string();
   a500::Machine mac(cfg);
 
   // Overlay is on after reset, so the reset vector reads as ROM (or 0 if no
@@ -3688,7 +3690,7 @@ int main() {
             "a2000hd.hdf", "a2500a_020.hdf", "a2500a_030.hdf", "a2500b_020.hdf", "a2500b_030.hdf",
             "a600hd-40mb.hdf", "a1200hd-40mb.hdf",
             "a3000_wb20.hdf", "a3000_wb31.hdf", "a3000t_wb20.hdf", "a3000t40_wb31.hdf", "a3500_wb20.hdf",
-            "a4000_030_wb31.hdf", "a4000_040_wb31.hdf", "a4000t_wb31.hdf", "aros-wb.hdf"};
+            "a4000_030_wb31.hdf", "a4000_040_wb31.hdf", "a4000t_wb31.hdf"};
         constexpr uint64_t kExpected40MB = 40ull * 1024ull * 1024ull;
         for (const char* hf : dedicated_40mb_hdfs) {
           std::string dpath = std::string("disks/") + hf;
