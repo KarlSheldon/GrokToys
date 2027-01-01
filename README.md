@@ -44,7 +44,7 @@ The IControl file turns Mode Promotion off, because AmigaOS otherwise moves defa
 
 Nyx screens are ordinary Workbench screens in the first 2 MB of Chip RAM: 1280x1024 in 256 colours takes 1.3 MB of it. HAM10, chunky and 24-bit AAA modes are not listed, because Workbench cannot draw in them.
 
-Set `aaa_modes_patch=0` in the emulator's INI file to turn all of this off. Copies of the AAA tools are written to `media/patches`.
+Set `aaa_modes_patch=0` in `a500-roms.ini` (and in the default snapshot, if you saved one) to turn all of this off. Copies of the AAA tools are written to `media/patches`.
 
 ## Docs
 
