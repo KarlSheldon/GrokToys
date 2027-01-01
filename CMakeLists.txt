@@ -27,6 +27,8 @@ add_library(a500core
   src/host/rom_file.cpp
   src/host/gzip.cpp
   src/host/aaa_patch.cpp
+  src/host/aaa_disk_patch.cpp
+  src/host/ffs_volume.cpp
 )
 target_include_directories(a500core PUBLIC include)
 if(MSVC)

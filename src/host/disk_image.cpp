@@ -1663,8 +1663,8 @@ bool build_amiga_ofs_adf_bytes(const std::string& raw_label, const std::vector<L
   struct DirNode {
     std::string path_lower;
     std::string leaf_name;
-    int parent_blk = kRootBlock;
-    int blk = kRootBlock;
+    int parent_blk = 0;
+    int blk = 0;
   };
   std::vector<DirNode> dirs = {{"", "", kRootBlock, kRootBlock}};
 

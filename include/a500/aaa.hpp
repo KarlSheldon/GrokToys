@@ -56,7 +56,9 @@ class AaaChipset {
   bool mary_audio_ = true;
   bool screenmodes_registered_ = false;
   bool display_active_ = false;
-  int mode_ = 0;  // 0=compat bitplanes, 1=HAM10, 2=half-chunky, 3=chunky16, 4=hybrid24, 5=packlut, 6=packhy
+  // 0=compat bitplanes, 1=HAM10, 2=half-chunky, 3=chunky16, 4=hybrid24, 5=packlut, 6=packhy,
+  // 7=planar 1-8 with the classic palette and sprite 0 (the native screen modes)
+  int mode_ = 0;
   int planes_ = 0;
   int fb_w_ = 640;
   int fb_h_ = 480;
@@ -65,10 +67,16 @@ class AaaChipset {
   std::vector<uint32_t> fb_;
   std::vector<uint32_t> linda_[2];
   int linda_front_ = 0;
+  int ptr_hot_x_ = 0;  // pointer image offset from the mouse position
+  int ptr_hot_y_ = 0;
+  uint32_t ptr_last_pos_ = 0;
+  int ptr_still_frames_ = 0;
 
   uint32_t clut_rgb(int idx) const;
   void decode_mode();
   void render_line(int y);
+  void render_planar_frame();
+  void draw_pointer();
   void fetch_linda_line(int y, std::vector<uint32_t>& dst);
   uint8_t chip_read8(uint32_t addr) const;
   uint16_t chip_read16(uint32_t addr) const;

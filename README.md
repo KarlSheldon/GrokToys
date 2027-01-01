@@ -28,7 +28,23 @@ Kickstart and Workbench images are not included. Point the emulator at your own 
 - Kickstart 3.1 A4000
 - Workbench 3.1 Install / Workbench / Extras / Storage / Locale / Fonts ADFs
 
-The emulator patches a loaded Kickstart in memory for AAA chip IDs. Guest helper files are written to `media/patches`.
+## Workbench screen modes
+
+The standard Workbench ScreenMode preferences list every native mode:
+
+- ECS/AGA: PAL, NTSC, DblPAL, DblNTSC, Multiscan, Euro36, Euro72, Super72
+- AAA/Nyx: `NYX:320x256` up to `NYX:1280x1024`, 2 to 256 colours
+
+No setup is needed. Starting the emulator does two things:
+
+1. Every start: a screen mode module is added to the Kickstart 3.x image in memory. The ROM file is not changed.
+2. First start only: the Workbench 3.1 hard disk image is set up. The monitor drivers in `Storage/Monitors` are copied to `Devs/Monitors`, and `68060.library`, the AAA tools and an IControl preferences file are added if they are missing. Existing files are never replaced. `S/AAA-FirstLaunch` on that disk lists what was added; delete it to run the setup again.
+
+The IControl file turns Mode Promotion off, because AmigaOS otherwise moves default PAL screens to DblPAL. Turn it on in Prefs/IControl if you want that.
+
+Nyx screens are ordinary Workbench screens in the first 2 MB of Chip RAM: 1280x1024 in 256 colours takes 1.3 MB of it. HAM10, chunky and 24-bit AAA modes are not listed, because Workbench cannot draw in them.
+
+Set `aaa_modes_patch=0` in the emulator's INI file to turn all of this off. Copies of the AAA tools are written to `media/patches`.
 
 ## Docs
 

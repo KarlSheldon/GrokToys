@@ -2,6 +2,8 @@
 
 #include "a500/a3000_hw.hpp"
 #include "a500/aaa.hpp"
+#include "a500/aaa_disk_patch.hpp"
+#include "a500/aaa_patch.hpp"
 #include "a500/bsdsocket.hpp"
 #include "a500/bus.hpp"
 #include "a500/chipset.hpp"
@@ -184,6 +186,7 @@ struct Config {
   int a4000 = 0;
   bool aaa = false;              // AAA/Nyx chipset (Andrea/Linda/Monica/Mary) in place of AGA
   bool cpu64 = false;            // 68060-64 extensions: 64-bit data paths and extra opcodes
+  bool aaa_modes_patch = true;   // add the native AAA/Nyx screen modes to Kickstart and the boot disk
   int aaa_chip_mb = 16;          // AAA Chip RAM: 2 MB compatibility or 16 MB VRAM-class
   int aaa_fast_mb = 4096;        // CPU Fast RAM for the AAA machine (up to 4 GB)
   int a4000_ram_mb = 16;          // 2, 4, 8, 16 MB motherboard 32-bit Fast RAM at $07000000..$07FFFFFF
@@ -565,6 +568,9 @@ class Machine : public Bus {
   Chipset& chipset() { return chipset_; }
   AaaChipset& aaa_chipset() { return aaa_; }
   bool aaa_active() const { return cfg_.aaa; }
+  bool has_genlock() const { return sys_board_.has_laserdisc(); }
+  const AaaPatchReport& aaa_patch_report() const { return aaa_patch_; }
+  const AaaDiskReport& aaa_disk_report() const { return aaa_disk_; }
   uint8_t chip_dma_read8(uint32_t addr) const;
   const uint32_t* framebuffer() const;
   int fb_width() const;
@@ -1177,6 +1183,8 @@ class Machine : public Bus {
   M68k cpu_;
   Chipset chipset_;
   AaaChipset aaa_;
+  AaaPatchReport aaa_patch_;
+  AaaDiskReport aaa_disk_;
   Cia cia_a_;
   Cia cia_b_;
   Gvp gvp_;

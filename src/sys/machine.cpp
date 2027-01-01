@@ -1,6 +1,7 @@
 #include "a500/machine.hpp"
 #include "a500/pc286.hpp"
 
+#include "a500/aaa_disk_patch.hpp"
 #include "a500/aaa_patch.hpp"
 #include "a500/disk_image.hpp"
 #include "a500/fallback_rom.hpp"
@@ -672,7 +673,6 @@ Machine::Machine(Config cfg)
   rtc_regs_[0][0xF] = 0x04;                            // MSM6242B 24-hour mode (bit 2 = 1)
   rtc_regs_[1][0xA] = 0x01;                            // RP5C01A 24-hour mode (Bank 1 Reg A = 1)
   if (!cfg_.kickstart.empty()) kick_ = load_file(cfg_.kickstart);
-  if (cfg_.aaa && !kick_.empty()) patch_kickstart_for_aaa(kick_);
   if (cfg_.a4000 != 0 && kick_.empty()) {
     static const char* kKickA4000Candidates[] = {
         "media/kick31_a4000_beta.rom", "roms/kick31_a4000.rom", "../../../roms/kick31_a4000.rom",
@@ -693,6 +693,9 @@ Machine::Machine(Config cfg)
     if (rk.empty()) rk = load_file("../../../roms/kick31_a4000.rom");
     if (rk.size() == 512u * 1024u) kick_ = std::move(rk);
   }
+  // After every substitution above, so whichever Kickstart is used gets the modes.
+  aaa_patch_ = {};
+  if (cfg_.aaa && cfg_.aaa_modes_patch && !kick_.empty()) aaa_patch_ = patch_kickstart_for_aaa(kick_);
   if (cfg_.a3000 != 0 && cfg_.hdf.empty() && cfg_.scsi_hd0.empty()) {
     const char* a3k_hd = (cfg_.a3000 == 5) ? "disks/a3500_wb20.hdf"
                        : (cfg_.a3000 == 4) ? "disks/a3000ux_amix.hdf"
@@ -1081,6 +1084,20 @@ Machine::Machine(Config cfg)
       else if (cfg_.hd1.empty() || cfg_.hd1.find("amiga_host_shared.hdf") != std::string::npos) cfg_.hd1 = shared_hdf;
       else cfg_.scsi_hd1 = shared_hdf;
     }
+  }
+  // The first launch with the AAA screen modes sets up the Workbench disk, before
+  // any controller opens it.
+  aaa_disk_ = {};
+  if (aaa_patch_.applied) {
+    if (!cfg_.scsi_hd0.empty() && !cfg_.scsi_hd0_ro) {
+      aaa_disk_ = patch_workbench_disk_for_aaa(materialize_disk_image(cfg_.scsi_hd0));
+    }
+    if (!aaa_disk_.workbench && !cfg_.hdf.empty() && !cfg_.hd0_ro && !path_is_gzip_image(cfg_.hdf)) {
+      aaa_disk_ = patch_workbench_disk_for_aaa(cfg_.hdf);
+    }
+  }
+  for (const auto& message : {aaa_patch_.message, aaa_disk_.message}) {
+    if (!message.empty()) note("AAA: " + message + "\n");
   }
   // Automount the 80 MB FFS-formatted work.hdf (mounted as WORK:) on HD1 for all HD models when HD1 is empty.
   if (!cfg_.cd32 && !cfg_.cdtv && cfg_.hd1.empty() && cfg_.scsi_hd1.empty()) {

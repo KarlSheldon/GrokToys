@@ -190,7 +190,11 @@ void Chipset::latch_frame_geometry(bool clear_on_resize) {
   }
 
   frame_px_per_cck_ = (shres_ || seen_shres_) ? 8 : 4;
-  frame_laced_ = (lace_ || seen_lace_);
+  const bool laced = lace_ || seen_lace_;
+  // The blanking of the two fields of a laced programmable mode can differ by one
+  // line. That is not a new size, and must not clear the other field.
+  if (laced && frame_laced_ && v_start == frame_v_start_ && v_lines + 1 == frame_v_lines_) ++v_lines;
+  frame_laced_ = laced;
   int new_w = h_ccks * frame_px_per_cck_;
   int new_h = v_lines * (frame_laced_ ? 2 : 1);
 
@@ -262,11 +266,10 @@ void Chipset::update_display_cache() {
 
   uint16_t beamcon0 = (ecs || aga) ? r16(0x1DC) : (ntsc ? 0x0000 : 0x0020);
   varbeam_ = (ecs || aga) && (beamcon0 & 0x0080) != 0;
-  loldis_ = (ecs || aga) && (beamcon0 & 0x0800) != 0;
   if (varbeam_) {
     htotal_ccks_ = std::clamp((r16(0x1C0) & 0x00FF) + 1, 32, 256);
     vtotal_short_ = std::clamp((r16(0x1C8) & 0x07FF) + 1, 32, 640);
-    vtotal_long_ = ((lace_ || seen_lace_) && !loldis_) ? std::min(640, vtotal_short_ + 1) : vtotal_short_;
+    vtotal_long_ = (lace_ || seen_lace_) ? std::min(640, vtotal_short_ + 1) : vtotal_short_;
     int raw_hbstrt = r16(0x1C4) & 0x00FF;
     int raw_hbstop = r16(0x1C6) & 0x00FF;
     if (raw_hbstrt > raw_hbstop && raw_hbstrt <= htotal_ccks_) {
@@ -506,6 +509,9 @@ void Chipset::poke_custom(uint16_t off, uint16_t value) {
     return;
   }
 
+  if (off == 0x100 && (value & 0x0002) && !(r16(0x100) & 0x0002)) {
+    ersy_vhpos_ = static_cast<uint16_t>(((vpos & 0xFF) << 8) | (hpos & 0xFF));
+  }
   w16(off, value);
 
   if (off >= 0x180 && off < 0x1C0) {
@@ -569,6 +575,7 @@ void Chipset::poke_custom(uint16_t off, uint16_t value) {
     spr_[sp].armed = false;
     spr_[sp].active = false;
     active_spr_mask_ = static_cast<uint8_t>(active_spr_mask_ & ~(1u << sp));
+    if (sp == 0) spr0_list_ = ((static_cast<uint32_t>(r16(0x120)) << 16) | r16(0x122)) & ~1u;
   } else if (off >= 0x140 && off < 0x180) {
     int sp = (off - 0x140) / 8;
     int sub = (off - 0x140) % 8;
@@ -591,13 +598,43 @@ void Chipset::poke_custom(uint16_t off, uint16_t value) {
   }
 }
 
+Chipset::PointerImage Chipset::pointer_image() const {
+  PointerImage p;
+  if (spr0_list_ == 0 || (dmacon & 0x0220) != 0x0220) return p;
+  const int words = aga ? spr_fetch_words_ : 1;
+  const uint16_t pos = m_.chip_read16(spr0_list_);
+  const uint16_t ctl = m_.chip_read16(spr0_list_ + static_cast<uint32_t>(words * 2));
+  const int vstart = (pos >> 8) | ((ctl & 0x0004) ? 0x100 : 0) | ((ctl & 0x0040) ? 0x200 : 0);
+  const int vstop = (ctl >> 8) | ((ctl & 0x0002) ? 0x100 : 0) | ((ctl & 0x0020) ? 0x200 : 0);
+  const uint16_t fmode = aga ? r16(0x1FC) : 0;
+  const int hstart = ((pos & ((fmode & 0x8000) ? 0x7F : 0xFF)) << 3) | ((ctl & 1) << 2) | ((ctl >> 3) & 3);
+  if (vstop <= vstart || vstop - vstart > 256) return p;
+  const int sprite_double = ((fmode & 0x8000) && (pos & 0x80)) ? 2 : 1;
+  const int screen_double = (fmode & 0x4000) ? 2 : 1;
+  const int fields = lace_ ? 2 : 1;
+  p.w = words * 16;
+  p.h = (vstop - vstart) / sprite_double;
+  p.shres_per_px = 1 << spr_shift_;
+  p.screen_shres_per_px = shres_ ? 1 : (hires_ ? 2 : 4);
+  p.lines_per_row = std::max(1, sprite_double * fields / screen_double);
+  p.x = (hstart - diw_hstart_shres_) / p.screen_shres_per_px;
+  p.y = (vstart - diw_vstart_) / screen_double * fields;
+  p.words = words;
+  p.data = spr0_list_ + static_cast<uint32_t>(words * 4);
+  for (int i = 1; i < 4; ++i) p.colour[i] = palette_rgb_[(esprm_ * 16 + i) & 255];
+  return p;
+}
+
 void Chipset::decode_sprite_posctl(int sp) {
   uint16_t pos = r16(0x140 + sp * 8);
   uint16_t ctl = r16(0x142 + sp * 8);
   spr_[sp].vstart = (pos >> 8) | ((ctl & 0x0004) ? 0x100 : 0) | (((ecs || aga) && (ctl & 0x0040)) ? 0x200 : 0);
   spr_[sp].vstop = (ctl >> 8) | ((ctl & 0x0002) ? 0x100 : 0) | (((ecs || aga) && (ctl & 0x0020)) ? 0x200 : 0);
+  // With FMODE SSCAN2, SH10 stops being a position bit and selects scan doubling.
+  const bool sscan2 = aga && (r16(0x1FC) & 0x8000) != 0;
+  spr_[sp].scan_double = sscan2 && (pos & 0x80) != 0;
   spr_[sp].hstart_shres =
-      ((pos & 0xFF) << 3) | ((ctl & 1) << 2) | ((ecs || aga) ? ((ctl >> 3) & 3) : 0);
+      ((pos & (sscan2 ? 0x7F : 0xFF)) << 3) | ((ctl & 1) << 2) | ((ecs || aga) ? ((ctl >> 3) & 3) : 0);
   spr_[sp].attach = (ctl & 0x0080) != 0;
 }
 
@@ -641,6 +678,10 @@ uint16_t Chipset::read(uint32_t offset) {
       return v;
     }
     case 0x006:
+      // External sync (BPLCON0 ERSY) stops the beam counters until a genlock supplies
+      // one. Kickstart looks for a genlock this way, and hides the programmable
+      // ECS/AGA monitors when it finds one.
+      if ((ecs || aga) && (r16(0x100) & 0x0002) && !m_.has_genlock()) return ersy_vhpos_;
       return static_cast<uint16_t>(((vpos & 0xFF) << 8) | (hpos & 0xFF));
     case 0x00A: return m_.joy0();
     case 0x00C: return m_.joy1();
@@ -1049,6 +1090,12 @@ void Chipset::apply_bpl_modulo(uint8_t mask) {
                       ? ((ddf_max_words_ - static_cast<int>(bpl_words_fetched_)) * 2)
                       : 0;
   int nplanes = aga ? 8 : 6;
+  // FMODE BSCAN2: every plane uses BPL1MOD on one line and BPL2MOD on the next, so
+  // that a monitor driver can show each line twice.
+  if (aga && (r16(0x1FC) & 0x4000) != 0) {
+    const bool second = (((r16(0x08E) >> 8) ^ line_vpos_) & 1) != 0;
+    mod_even = mod_odd = second ? mod_odd : mod_even;
+  }
   for (int p = 0; p < nplanes; ++p) {
     if ((mask & (1u << p)) == 0) continue;
     int mod = ((p & 1) ? mod_odd : mod_even) + rem_bytes;
@@ -1139,7 +1186,9 @@ void Chipset::start_hblank() {
         spr_[i].active = true;
       }
       if (spr_[i].active && vpos < spr_[i].vstop) {
-        if (sw == 1) {
+        if (spr_[i].scan_double && ((vpos ^ spr_[i].vstart) & 1)) {
+          // The second line of a doubled pair shows the same data again.
+        } else if (sw == 1) {
           spr_[i].data = m_.chip_read16(pt);
           spr_[i].datb = m_.chip_read16(pt + 2);
           spr_[i].data64 = spr_[i].data;
@@ -1650,7 +1699,7 @@ void Chipset::color_clock() {
         bpl_need_mod_mask_ = 0;
       }
       vpos = 0;
-      if ((lace_ || seen_lace_) && !loldis_) {
+      if (lace_ || seen_lace_) {
         long_frame = !long_frame;
       }
       frame++;

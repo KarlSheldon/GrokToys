@@ -125,7 +125,9 @@ int main(int argc, char** argv) {
       if (s > 0xFFFFFFFFull) ++sum;
     }
   }
-  std::cout << "ROM mismatches=" << mismatches << "\n";
+  std::cout << "ROM mismatches=" << mismatches
+            << (mac.aaa_patch_report().applied ? " (the AAA screen mode module and checksum are patched in memory)" : "")
+            << "\n";
   std::cout << std::hex << "diag F00000=" << mac.read16(0xF00000)
             << " VPOSR=" << mac.read16(0xDFF004)
             << " DENISEID=" << mac.read16(0xDFF07C)

@@ -1525,6 +1525,7 @@ void write_cfg_to_stream(std::ostream& o, int model_id) {
   o << "a3000_accel_ram_mb=" << g_cfg.a3000_accel_ram_mb << "\n";
   o << "a4000=" << g_cfg.a4000 << "\n";
   o << "a4000_ram_mb=" << g_cfg.a4000_ram_mb << "\n";
+  o << "aaa_modes_patch=" << (g_cfg.aaa_modes_patch ? 1 : 0) << "\n";
   o << "a4000_accel=" << g_cfg.a4000_accel << "\n";
   o << "a4000_accel_mhz=" << g_cfg.a4000_accel_mhz << "\n";
   o << "a4000_accel_ram_mb=" << g_cfg.a4000_accel_ram_mb << "\n";
@@ -1738,6 +1739,7 @@ void read_cfg_from_stream(std::istream& in) {
     else if (k == "a3000_accel_ram_mb") g_cfg.a3000_accel_ram_mb = std::stoi(v);
     else if (k == "a4000") g_cfg.a4000 = std::stoi(v);
     else if (k == "a4000_ram_mb") g_cfg.a4000_ram_mb = std::stoi(v);
+    else if (k == "aaa_modes_patch") g_cfg.aaa_modes_patch = std::stoi(v) != 0;
     else if (k == "a4000_accel") g_cfg.a4000_accel = std::stoi(v);
     else if (k == "a4000_accel_mhz") g_cfg.a4000_accel_mhz = std::stoi(v);
     else if (k == "a4000_accel_ram_mb") g_cfg.a4000_accel_ram_mb = std::stoi(v);
@@ -2031,6 +2033,12 @@ void rebuild() {
   };
   g_print = std::make_unique<a500::PrintSpool>(pc);
   g_mac = std::make_unique<a500::Machine>(g_cfg);
+  if (g_mac->aaa_disk_report().applied) {
+    // First launch: also leave copies of the AAA tools and the readme on the PC side.
+    const std::filesystem::path patches = exe_dir() / "media" / "patches";
+    std::error_code ec;
+    if (!std::filesystem::exists(patches / "README-PATCHES.txt", ec)) a500::write_aaa_os_patches(patches.string());
+  }
   if (g_mac->rtg().enabled() && g_cfg.rtg_card == 0) {
     g_cfg.rtg_card = g_mac->rtg().card_id();
   }
@@ -4339,6 +4347,9 @@ void paint(HWND hwnd) {
   } else if (!g_mac->powered()) {
     std::fill(g_scaled.begin(), g_scaled.end(), 0xFF0A0B0Cu);
   } else if (g_mac->showing_rtg_output()) {
+    a500::resample_box(g_mac->framebuffer(), g_mac->fb_width(), g_mac->fb_height(),
+                       g_scaled.data(), crt_w, crt_h, &g_resample_scratch);
+  } else if (!picture_dirty() && g_mac->aaa_active() && g_mac->aaa_chipset().display_active()) {
     a500::resample_box(g_mac->framebuffer(), g_mac->fb_width(), g_mac->fb_height(),
                        g_scaled.data(), crt_w, crt_h, &g_resample_scratch);
   } else if (!picture_dirty()) {
@@ -9338,6 +9349,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   g_cfg.boot_rom = resolve_asset("roms/guru/gururomgvp.bin");
   g_cfg.a530_rom = resolve_asset("roms/guru/gururomgvp.bin");
   g_cfg.scsi_hd0 = resolve_asset("media/aaa_wb31_100gb.hdf", "aaa_wb31_100gb.hdf");
+  if (g_cfg.scsi_hd0.empty()) {
+    g_cfg.scsi_hd0 = resolve_asset("media/aaa_wb31_100gb.hdz", "aaa_wb31_100gb.hdz");
+  }
   g_cfg.df0 = g_cfg.scsi_hd0.empty() ? resolve_asset("media/wb31_install.adf") : std::string();
   g_cfg.df0_enabled = true;
   g_cfg.df1.clear();

@@ -1,11 +1,16 @@
 #include "a500/aaa.hpp"
+#include "a500/aaa_disk_patch.hpp"
 #include "a500/aaa_patch.hpp"
 #include "a500/disk_image.hpp"
+#include "a500/ffs_volume.hpp"
 #include "a500/gzip.hpp"
 #include "a500/machine.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -24,6 +29,212 @@ static void expect(bool ok, const char* msg) {
 static uint32_t be32(const std::vector<uint8_t>& b, size_t off) {
   return (static_cast<uint32_t>(b[off]) << 24) | (static_cast<uint32_t>(b[off + 1]) << 16) |
          (static_cast<uint32_t>(b[off + 2]) << 8) | b[off + 3];
+}
+
+static void put32(std::vector<uint8_t>& b, size_t off, uint32_t v) {
+  for (int i = 0; i < 4; ++i) b[off + static_cast<size_t>(i)] = static_cast<uint8_t>(v >> (24 - i * 8));
+}
+
+static uint32_t rom_sum(const std::vector<uint8_t>& kick) {
+  uint64_t sum = 0;
+  for (size_t i = 0; i < kick.size(); i += 4) {
+    sum += be32(kick, i);
+    if (sum > 0xFFFFFFFFull) sum = (sum & 0xFFFFFFFFull) + 1;
+  }
+  return static_cast<uint32_t>(sum);
+}
+
+// A 512 KB image with a Kickstart header, one resident that covers erased space
+// inside itself, and a free area near the end.
+static std::vector<uint8_t> fake_kickstart() {
+  std::vector<uint8_t> kick(512 * 1024, 0x4E);
+  put32(kick, 0, 0x11144EF9u);
+  put32(kick, 4, 0x00F800D2u);
+  put32(kick, 12, (40u << 16) | 68u);
+  std::fill(kick.begin() + 0x1000, kick.begin() + 0x4000, uint8_t{0xFF});
+  kick[0x800] = 0x4A;
+  kick[0x801] = 0xFC;
+  put32(kick, 0x802, 0x00F80800u);
+  put32(kick, 0x806, 0x00F84000u);  // rt_EndSkip: exec does not look before this
+  put32(kick, 0x80E, 0x00F80820u);
+  std::memcpy(kick.data() + 0x820, "first", 6);
+  std::fill(kick.begin() + 0x7E000, kick.begin() + 0x7F400, uint8_t{0xFF});
+  return kick;
+}
+
+static void test_kickstart_patch() {
+  auto kick = fake_kickstart();
+  const auto before = kick;
+  const auto r = a500::patch_kickstart_for_aaa(kick);
+  expect(r.applied && r.module_offset >= 0x7E000 && r.module_offset < 0x7F400,
+         "screen mode module goes into free space that exec scans");
+  const size_t m = r.module_offset;
+  expect(kick[m] == 0x4A && kick[m + 1] == 0xFC && be32(kick, m + 2) == 0x00F80000u + m, "module resident tag is relocated");
+  const uint32_t name = be32(kick, m + 14) - 0x00F80000u;
+  expect(name < kick.size() && std::strcmp(reinterpret_cast<const char*>(kick.data() + name), "aaamodes") == 0,
+         "module resident name is relocated");
+  expect(rom_sum(kick) == 0xFFFFFFFFu, "patched Kickstart checksum is valid");
+  expect(std::equal(kick.begin(), kick.begin() + 0x7E000, before.begin()) &&
+             std::equal(kick.begin() + 0x7F400, kick.end() - 24, before.begin() + 0x7F400),
+         "the rest of the Kickstart is unchanged");
+  const auto once = kick;
+  expect(a500::patch_kickstart_for_aaa(kick).applied && kick == once, "patching twice changes nothing");
+
+  const auto refused = [](std::vector<uint8_t> image) {
+    const auto copy = image;
+    return !a500::patch_kickstart_for_aaa(image).applied && image == copy;
+  };
+  auto old_rom = before;
+  put32(old_rom, 12, (37u << 16) | 175u);
+  auto full = before;
+  std::fill(full.begin() + 0x7E000, full.begin() + 0x7F400, uint8_t{0x4E});
+  expect(refused(old_rom), "Kickstart 2.x is left alone");
+  expect(refused(full), "Kickstart without free space is left alone");
+  expect(refused(std::vector<uint8_t>(256 * 1024, 0xFF)), "256 KB Kickstart is left alone");
+  expect(refused(std::vector<uint8_t>(512 * 1024, 0)), "an image that is not a Kickstart is left alone");
+}
+
+static void test_disk_patch() {
+  namespace fs = std::filesystem;
+  const std::string hdf = (fs::temp_directory_path() / "aaa_tests_wb.hdf").string();
+  const auto bytes = [](const char* t) { return std::vector<uint8_t>(t, t + std::strlen(t)); };
+  const auto image = [&hdf] {
+    std::ifstream f(hdf, std::ios::binary);
+    return std::vector<char>(std::istreambuf_iterator<char>(f), {});
+  };
+  expect(a500::create_hdf(hdf, 20, true, true, "WB31"), "test hard disk created");
+  const auto blank = image();
+  expect(!a500::patch_workbench_disk_for_aaa(hdf).workbench && image() == blank, "a disk without Workbench is left alone");
+
+  std::vector<uint8_t> big(100000);
+  for (size_t i = 0; i < big.size(); ++i) big[i] = static_cast<uint8_t>(i * 7 + i / 512);
+  {
+    a500::FfsVolume v(hdf, 0);
+    v.add_file("C/IPrefs", big, 0, {1, 2, 3});
+    v.add_file("S/Startup-Sequence", bytes("LoadWB\n"), 0, {1, 2, 3});
+    v.add_file("Storage/Monitors/PAL", bytes("pal"), 5, {4, 5, 6}, "note");
+    v.add_file("Storage/Monitors/PAL.info", bytes("icon"), 0, {4, 5, 6});
+    v.add_file("Storage/Monitors/DblPAL", bytes("dblpal"), 0, {4, 5, 6});
+    v.add_file("Storage/Monitors/A2024", bytes("a2024"), 0, {4, 5, 6});
+    v.add_file("Storage/Monitors/VGAOnly.info", bytes("vga"), 0, {4, 5, 6});
+    v.add_file("Devs/Monitors/DblPAL", bytes("mine"), 0, {7, 8, 9});
+    v.add_file("Libs/68060.library", bytes("my library"), 0, {7, 8, 9});
+    expect(image() == blank, "nothing reaches the image before commit");
+    v.commit();
+  }
+  const auto r = a500::patch_workbench_disk_for_aaa(hdf);
+  expect(r.workbench && r.applied, "Workbench disk is set up");
+  {
+    a500::FfsVolume v(hdf, 0);
+    const auto pal = v.find("devs/monitors/pal");
+    expect(pal && v.read(pal) == bytes("pal") && pal.protection == 5 && pal.date[0] == 4 && pal.comment == "note",
+           "PAL monitor driver is enabled with its attributes");
+    expect(v.find("Devs/Monitors/PAL.info") && !v.find("Devs/Monitors/A2024") && !v.find("Devs/Monitors/VGAOnly.info"),
+           "A2024 and VGAOnly stay in Storage");
+    expect(v.read(v.find("Devs/Monitors/DblPAL")) == bytes("mine") &&
+               v.read(v.find("Libs/68060.library")) == bytes("my library"),
+           "files that were already there are not replaced");
+    expect(v.find("C/AAAScreenModes") && v.find("Prefs/Env-Archive/Sys/icontrol.prefs"), "missing files are added");
+    expect(v.read(v.find("C/IPrefs")) == big, "a file with extension blocks reads back");
+  }
+  const auto done = image();
+  expect(!a500::patch_workbench_disk_for_aaa(hdf).applied && image() == done, "setup runs only once");
+
+  // An unvalidated volume (bitmap flag clear) must wait, without any write.
+  a500::create_hdf(hdf, 20, true, true, "WB31");
+  {
+    a500::FfsVolume v(hdf, 0);
+    v.add_file("C/IPrefs", bytes("x"), 0, {});
+    v.add_file("S/Startup-Sequence", bytes("x"), 0, {});
+    v.commit();
+  }
+  auto dirty = image();
+  for (size_t b = 0; b + 512 <= dirty.size(); b += 512) {
+    std::vector<uint8_t> blk(dirty.begin() + static_cast<std::ptrdiff_t>(b), dirty.begin() + static_cast<std::ptrdiff_t>(b + 512));
+    if (be32(blk, 0) != 2 || be32(blk, 508) != 1) continue;
+    put32(blk, 312, 0);
+    put32(blk, 20, be32(blk, 20) - 1);  // the flag was -1, so the checksum moves by one
+    std::copy(blk.begin(), blk.end(), dirty.begin() + static_cast<std::ptrdiff_t>(b));
+  }
+  {
+    std::ofstream f(hdf, std::ios::binary);
+    f.write(dirty.data(), static_cast<std::streamsize>(dirty.size()));
+  }
+  const auto wait = a500::patch_workbench_disk_for_aaa(hdf);
+  expect(wait.workbench && !wait.applied && image() == dirty, "a volume that needs validating is not written");
+  fs::remove(hdf);
+}
+
+static void write32(a500::Machine& mac, uint32_t addr, uint32_t v) {
+  mac.write16(addr, static_cast<uint16_t>(v >> 16));
+  mac.write16(addr + 2, static_cast<uint16_t>(v));
+}
+
+// Mode 7: an Amiga BitMap with the classic palette and sprite 0 as the pointer.
+static void test_planar_mode(a500::Machine& mac) {
+  const uint32_t C = 0x00DFF000u;
+  const uint32_t plane = 0x00040000u, stride = 104;  // 832 pixels wide, 800 shown
+  for (uint32_t a = 0; a < stride * 700 * 2; a += 4) write32(mac, plane + a, 0);
+  for (uint32_t y = 0; y < 700; ++y) mac.write8(plane + y * stride + 50, 0x80);  // x = 400, colour 1
+  mac.write8(plane + stride * 700 + 699 * stride + 103, 0x01);                   // x = 831, y = 699, colour 2
+  mac.write16(C + 0x106, 0x0C00);
+  mac.write16(C + 0x180, 0x0000);
+  mac.write16(C + 0x182, 0x0F00);
+  mac.write16(C + 0x184, 0x00F0);
+  mac.write16(C + 0x1A2, 0x000F);  // sprite 0 colour 1
+  write32(mac, C + 0x3E0, plane);
+  write32(mac, C + 0x3E4, plane + stride * 700);
+  write32(mac, C + 0x3C4, 0);
+  write32(mac, C + 0x3C8, (600u << 16) | 800u);
+  write32(mac, C + 0x3CC, stride);
+  write32(mac, C + 0x3D4, 0);
+  write32(mac, C + 0x3D8, (832u << 16) | 700u);
+  write32(mac, C + 0x504, (7u << 8) | 2u);
+  const auto px = [&mac](int x, int y) { return mac.framebuffer()[y * mac.fb_width() + x]; };
+  mac.aaa_chipset().end_of_frame();
+  expect(mac.fb_width() == 800 && mac.fb_height() == 600, "800x600 planar display is active");
+  bool straight = true;
+  for (int y = 0; y < 600; ++y) straight = straight && px(400, y) == 0xFF0000u && px(399, y) == 0 && px(401, y) == 0;
+  expect(straight, "a vertical line is straight on every row");
+
+  write32(mac, C + 0x3D4, (37u << 16) | 150u);
+  mac.aaa_chipset().end_of_frame();
+  expect(px(363, 0) == 0xFF0000u && px(794, 549) == 0x00FF00u, "the display scrolls over a larger bitmap");
+  expect(px(363, 549) == 0xFF0000u && px(363, 550) == 0, "nothing is shown past the bottom of the bitmap");
+  write32(mac, C + 0x3D4, 0x0000FFD8u);  // dragged down 40 lines
+  mac.aaa_chipset().end_of_frame();
+  expect(px(400, 39) == 0 && px(400, 40) == 0xFF0000u, "a dragged screen starts lower");
+
+  write32(mac, C + 0x3D4, 0);
+  const uint32_t spr = 0x00030000u;
+  mac.write16(spr, 0x2C40);      // VSTART 44
+  mac.write16(spr + 2, 0x2D00);  // VSTOP 45
+  mac.write16(spr + 4, 0x8000);
+  mac.write16(spr + 6, 0x0000);
+  mac.write16(C + 0x1FC, 0);
+  write32(mac, C + 0x120, spr);
+  mac.write16(C + 0x096, 0x8220);
+  write32(mac, C + 0x3D0, (790u << 16) | 595u);
+  mac.aaa_chipset().end_of_frame();
+  expect(px(790, 595) == 0x0000FFu, "the pointer reaches the far corner");
+  mac.write16(C + 0x096, 0x0020);
+  write32(mac, C + 0x504, 0);
+  expect(!mac.aaa_chipset().display_active(), "the native display comes back");
+}
+
+static void test_genlock_probe(a500::Machine& mac) {
+  const uint32_t C = 0x00DFF000u;
+  const auto moves = [&] {
+    const uint16_t a = mac.read16(C + 6);
+    for (int i = 0; i < 50; ++i) mac.chipset().color_clock();
+    return mac.read16(C + 6) != a;
+  };
+  mac.write16(C + 0x100, 0x0200);
+  expect(moves(), "beam counter runs");
+  mac.write16(C + 0x100, 0x0202);
+  expect(!moves(), "beam counter stops on external sync without a genlock");
+  mac.write16(C + 0x100, 0x0200);
+  expect(moves(), "beam counter runs again");
 }
 
 int main() {
@@ -137,14 +348,10 @@ int main() {
          "68060-64 ST64.Q/LD64.Q round-trips 64-bit quadword at top of 4 GB Fast RAM");
 
   // 6. Verify Kickstart AAA patch & real AmigaOS hunk patch binaries
-  std::vector<uint8_t> kick(512 * 1024, 0);
-  kick[4] = 0x00;
-  kick[5] = 0xF8;
-  kick[6] = 0x00;
-  kick[7] = 0xD2;
-  auto pr = a500::patch_kickstart_for_aaa(kick);
-  expect(pr.applied, "Kickstart AAA patch applied");
-  expect(kick[4] == 0x00 && kick[5] == 0xF8, "reset vector unchanged & checksum-clean");
+  test_kickstart_patch();
+  test_disk_patch();
+  test_planar_mode(mac);
+  test_genlock_probe(mac);
 
   const auto lib60 = a500::build_68060_library();
   const auto scr = a500::build_aaa_screenmodes();

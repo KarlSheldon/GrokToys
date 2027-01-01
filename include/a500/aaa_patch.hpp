@@ -7,13 +7,16 @@
 namespace a500 {
 
 struct AaaPatchReport {
-  int kick_id_patches = 0;
-  int graphics_id_patches = 0;
   bool applied = false;
+  uint32_t module_offset = 0;  // offset of the aaamodes resident inside the image
+  std::string message;
 };
 
-// Patch a locally loaded Kickstart image so KS 3.1/3.2 can initialise AAA
-// instead of requiring AGA Alice/Lisa IDs. The original file is never written.
+// Add the aaamodes resident module (guest/aaamodes) to a loaded 512 KB
+// Kickstart 3.x image and fix the ROM checksum. The module registers the
+// native AAA/Nyx screen modes with graphics.library, so they appear in the
+// standard ScreenMode preferences. Only the copy in memory changes; the ROM
+// file is never written.
 AaaPatchReport patch_kickstart_for_aaa(std::vector<uint8_t>& kick);
 
 // Generate real AmigaOS 68k hunk binaries for the GrokToys Ai-AAA environment:

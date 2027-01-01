@@ -458,12 +458,112 @@ std::vector<uint8_t> build_aaa_mary_audio() {
   return a.build();
 }
 
+namespace {
+
+constexpr uint8_t kAaaModesModule[] = {
+#include "aaa_modes_module.inc"
+};
+constexpr uint32_t kKickBase = 0x00F80000u;
+constexpr size_t kKickSize = 512u * 1024u;
+
+uint32_t get_be32(const std::vector<uint8_t>& b, size_t off) {
+  return (static_cast<uint32_t>(b[off]) << 24) | (static_cast<uint32_t>(b[off + 1]) << 16) |
+         (static_cast<uint32_t>(b[off + 2]) << 8) | b[off + 3];
+}
+
+// Walk the image the way exec does: a resident is $4AFC followed by a pointer
+// to itself, and the scan then continues at rt_EndSkip.
+struct RomResident {
+  size_t begin;
+  size_t end;
+  std::string name;
+};
+std::vector<RomResident> scan_residents(const std::vector<uint8_t>& kick) {
+  std::vector<RomResident> out;
+  for (size_t off = 0; off + 26 <= kick.size();) {
+    if (kick[off] != 0x4A || kick[off + 1] != 0xFC || get_be32(kick, off + 2) != kKickBase + off) {
+      off += 2;
+      continue;
+    }
+    RomResident r{off, off + 26, ""};
+    const uint32_t end = get_be32(kick, off + 6);
+    if (end > kKickBase + off && end <= kKickBase + kick.size()) r.end = (end - kKickBase + 1u) & ~size_t{1};
+    for (size_t p = get_be32(kick, off + 14) - kKickBase; p < kick.size() && kick[p] && r.name.size() < 64; ++p)
+      r.name.push_back(static_cast<char>(kick[p]));
+    off = r.end;
+    out.push_back(std::move(r));
+  }
+  return out;
+}
+
+// The ones-complement sum (carry added back in) of all longwords is $FFFFFFFF.
+void fix_kick_checksum(std::vector<uint8_t>& kick) {
+  const size_t at = kick.size() - 24;
+  patch_be32(kick, at, 0);
+  uint32_t sum = 0;
+  for (size_t i = 0; i < kick.size(); i += 4) {
+    const uint32_t v = get_be32(kick, i);
+    sum += v;
+    if (sum < v) ++sum;
+  }
+  patch_be32(kick, at, ~sum);
+}
+
+}  // namespace
+
 AaaPatchReport patch_kickstart_for_aaa(std::vector<uint8_t>& kick) {
   AaaPatchReport r;
-  if (kick.size() < 256 * 1024) return r;
-  // Leave the Kickstart image intact so the ROM checksum stays valid.
-  // Classic VPOSR/DENISEID remain Alice/Lisa compatible; MONITORID reports AAA ($0AAA).
+  if (kick.size() != kKickSize) {
+    r.message = "Kickstart is not a 512 KB image; AAA screen modes not added";
+    return r;
+  }
+  const int version = (kick[12] << 8) | kick[13];
+  if (kick[0] != 0x11 || kick[1] != 0x14 || version < 39) {
+    r.message = "Kickstart is older than 3.0; AAA screen modes not added";
+    return r;
+  }
+  const auto residents = scan_residents(kick);
+  for (const auto& res : residents) {
+    if (res.name == "aaamodes") {
+      r.applied = true;
+      r.module_offset = static_cast<uint32_t>(res.begin);
+      r.message = "Kickstart already contains the AAA screen modes";
+      return r;
+    }
+  }
+  // Use erased ($FF) space that exec scans, i.e. that no other resident skips
+  // over, and leave the last 24 bytes (checksum, size, vectors) alone.
+  const size_t need = sizeof(kAaaModesModule);
+  const size_t limit = kick.size() - 24;
+  size_t place = 0;
+  for (size_t run = 0, off = 0; off < limit; ++off) {
+    if (kick[off] != 0xFF) {
+      run = off + 1;
+      continue;
+    }
+    const size_t start = (run + 7) & ~size_t{3};  // keep a gap after the previous module
+    if (off + 1 < start + need) continue;
+    bool skipped = false;
+    for (const auto& res : residents) {
+      if (start < res.end && start + need > res.begin) skipped = true;
+    }
+    if (!skipped) {
+      place = start;
+      break;
+    }
+  }
+  if (place == 0) {
+    r.message = "No free space in this Kickstart; AAA screen modes not added";
+    return r;
+  }
+  std::memcpy(kick.data() + place, kAaaModesModule, need);
+  for (size_t field : {2u, 6u, 14u, 18u, 22u}) {  // rt_MatchTag, EndSkip, Name, IdString, Init
+    patch_be32(kick, place + field, get_be32(kick, place + field) + kKickBase + static_cast<uint32_t>(place));
+  }
+  fix_kick_checksum(kick);
   r.applied = true;
+  r.module_offset = static_cast<uint32_t>(place);
+  r.message = "AAA screen modes added to Kickstart";
   return r;
 }
 
@@ -476,15 +576,16 @@ bool write_aaa_os_patches(const std::string& out_dir) {
   ok = write_file(dir / "AAAMaryAudio", build_aaa_mary_audio()) && ok;
   std::ofstream readme(dir / "README-PATCHES.txt");
   if (readme) {
-    readme << "GrokToys Ai-AAA Workbench & Kickstart 3.1/3.2 Patches\n"
-           << "=====================================================\n"
-           << "- LIBS:68060.library   : Enhanced 68060-64 Exec shared library exposing 4 GB\n"
-           << "                         extended Fast RAM & 64-bit data-path vectors\n"
-           << "                         (Get64MemInfo/-30, Read64Ext/-36, Write64Ext/-42, Copy64Ext/-48).\n"
-           << "- SYS:WBStartup/AAAScreenModes : Probes AAA MONITORID ($0AAA), seeds Monica CLUT,\n"
-           << "                         and registers AAA ScreenModes for Workbench 3.1/3.5/3.9/3.2.\n"
-           << "- SYS:WBStartup/AAAMaryAudio   : Verifies Kickstart 3.1/3.2 + AAA MONITORID,\n"
-           << "                         loads 68060.library, and initializes Mary 16-bit 8-channel audio.\n";
+    readme << "GrokToys Ai-AAA files for Workbench 3.x\n"
+           << "=======================================\n"
+           << "The emulator adds these to the Workbench hard disk at its first start, when\n"
+           << "they are missing. These copies are for disks it cannot set up by itself.\n\n"
+           << "- LIBS:68060.library : 68060-64 library with 4 GB Fast RAM and 64-bit vectors\n"
+           << "                       (Get64MemInfo/-30, Read64Ext/-36, Write64Ext/-42, Copy64Ext/-48)\n"
+           << "- C:AAAScreenModes   : checks for the AAA chipset and loads the Monica CLUT\n"
+           << "- C:AAAMaryAudio     : sets up Mary 16-bit 8-channel audio\n\n"
+           << "The NYX screen modes come from the emulator itself. For the other monitors on\n"
+           << "such a disk, copy the drivers from SYS:Storage/Monitors to DEVS:Monitors.\n";
   }
   return ok;
 }

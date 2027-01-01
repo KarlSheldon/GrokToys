@@ -3,6 +3,8 @@
 #include "a500/machine.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstring>
 
 namespace a500 {
@@ -43,6 +45,8 @@ void AaaChipset::reset() {
   fb_w_ = 640;
   fb_h_ = 480;
   hpos_ = vpos_ = 0;
+  ptr_hot_x_ = ptr_hot_y_ = ptr_still_frames_ = 0;
+  ptr_last_pos_ = 0;
   mary_audio_ = true;
   screenmodes_registered_ = false;
 }
@@ -235,8 +239,98 @@ void AaaChipset::render_line(int y) {
   linda_front_ ^= 1;
   fetch_linda_line(y, linda_[linda_front_]);
   const auto& src = linda_[linda_front_];
-  for (int x = 0; x < fb_w_ && x < 1280; ++x) {
-    fb_[static_cast<size_t>(y * 1280 + x)] = src[static_cast<size_t>(x)];
+  // Rows are packed at fb_w_, which is how every framebuffer() user reads them.
+  std::copy_n(src.begin(), fb_w_, fb_.begin() + static_cast<ptrdiff_t>(y) * fb_w_);
+}
+
+// Mode 7: an ordinary Amiga BitMap of 1-8 planes, coloured by the classic
+// colour registers the copper list keeps loading. BPLSTRIDE ($3CC) is the distance
+// between rows, so interleaved bitmaps work too. BPLSCROLL ($3D4, x:y) is the bitmap
+// pixel at the top left and BPLSIZE ($3D8, w:h) its size; outside it is colour 0.
+void AaaChipset::render_planar_frame() {
+  static const auto kSpread = [] {
+    std::array<uint64_t, 256> t{};
+    for (int b = 0; b < 256; ++b) {
+      for (int i = 0; i < 8; ++i) {
+        if (b & (0x80 >> i)) t[static_cast<size_t>(b)] |= uint64_t{1} << (i * 8);
+      }
+    }
+    return t;
+  }();
+  uint32_t pal[256];
+  for (int i = 0; i < 256; ++i) pal[i] = m_.chipset().palette_rgb(i) & 0x00FFFFFFu;
+  const auto reg = [this](uint32_t off) { return lreg_[(off - 0x200u) >> 2]; };
+  const uint32_t scroll = reg(0x3D4);
+  const int sx = static_cast<int16_t>(scroll >> 16);
+  const int sy = static_cast<int16_t>(scroll & 0xFFFFu);
+  const int bm_w = reg(0x3D8) ? static_cast<int>(reg(0x3D8) >> 16) : fb_w_;
+  const int bm_h = reg(0x3D8) ? static_cast<int>(reg(0x3D8) & 0xFFFFu) : fb_h_;
+  const uint32_t stride = reg(0x3CC) ? reg(0x3CC) : static_cast<uint32_t>((bm_w + 15) / 16 * 2);
+  const int planes = std::min(planes_, 8);
+  const int x0 = std::max(0, -sx);
+  const int x1 = std::min(fb_w_, bm_w - sx);
+  for (int y = 0; y < fb_h_; ++y) {
+    uint32_t* out = fb_.data() + static_cast<size_t>(y) * static_cast<size_t>(fb_w_);
+    const int row = y + sy;
+    if (row < 0 || row >= bm_h || x1 <= x0) {
+      std::fill_n(out, fb_w_, pal[0]);
+      continue;
+    }
+    std::fill(out, out + x0, pal[0]);
+    std::fill(out + x1, out + fb_w_, pal[0]);
+    const uint32_t line = static_cast<uint32_t>(row) * stride;
+    int x = x0;
+    while (x < x1) {
+      const int bit = (x + sx) & 7;
+      const uint32_t at = line + static_cast<uint32_t>((x + sx) >> 3);
+      uint64_t px = 0;
+      for (int p = 0; p < planes; ++p) px |= kSpread[chip_read8(bpl_pt_[p] + at)] << p;
+      for (int i = bit; i < 8 && x < x1; ++i, ++x) out[x] = pal[(px >> (i * 8)) & 0xFF];
+    }
+  }
+}
+
+// The classic sprite can only reach the classic display window, so the screen
+// module passes the mouse position and the image is taken from sprite 0.
+void AaaChipset::draw_pointer() {
+  const uint32_t pos = lreg_[(0x3D0u - 0x200u) >> 2];
+  const auto img = m_.chipset().pointer_image();
+  if (img.w == 0) return;
+  const int mx = static_cast<int16_t>(pos >> 16);
+  const int my = static_cast<int16_t>(pos & 0xFFFFu);
+  const int sx = std::max(1, img.shres_per_px / img.screen_shres_per_px);
+  const int sy = img.lines_per_row;
+  // A pointer image can start above and left of its hot spot. Learn that offset
+  // while the mouse rests where the classic display can also reach. A screen that
+  // is dragged down moves the classic display window, so wait until it is back.
+  const bool dragged = (lreg_[(0x3D4u - 0x200u) >> 2] & 0x8000u) != 0;
+  ptr_still_frames_ = pos == ptr_last_pos_ ? ptr_still_frames_ + 1 : 0;
+  ptr_last_pos_ = pos;
+  if (ptr_still_frames_ >= 3 && !dragged) {
+    const int hx = img.x - mx;
+    const int hy = img.y - my / sy * sy;
+    if (hx >= -64 && hx <= 16 && hy >= -64 && hy <= 16) {
+      ptr_hot_x_ = hx;
+      ptr_hot_y_ = hy;
+    }
+  }
+  for (int row = 0; row < img.h; ++row) {
+    const uint32_t at = img.data + static_cast<uint32_t>(row * img.words * 4);
+    for (int col = 0; col < img.w; ++col) {
+      const uint32_t w = at + static_cast<uint32_t>(col / 16 * 2);
+      const int bit = 15 - (col & 15);
+      const int c = ((chip_read16(w) >> bit) & 1) |
+                    (((chip_read16(w + static_cast<uint32_t>(img.words * 2)) >> bit) & 1) << 1);
+      if (c == 0) continue;
+      for (int yy = 0; yy < sy; ++yy) {
+        for (int xx = 0; xx < sx; ++xx) {
+          const int px = mx + ptr_hot_x_ + col * sx + xx;
+          const int py = my + ptr_hot_y_ + row * sy + yy;
+          if (px < 0 || py < 0 || px >= fb_w_ || py >= fb_h_) continue;
+          fb_[static_cast<size_t>(py) * static_cast<size_t>(fb_w_) + static_cast<size_t>(px)] = img.colour[c];
+        }
+      }
+    }
   }
 }
 
@@ -244,7 +338,7 @@ void AaaChipset::color_clock() {
   if (!display_active_) return;
   if (++hpos_ >= 227) {
     hpos_ = 0;
-    if (vpos_ < fb_h_) render_line(vpos_);
+    if (mode_ != 7 && vpos_ < fb_h_) render_line(vpos_);
     if (++vpos_ >= 312) vpos_ = 0;
   }
   if (!mary_audio_) return;
@@ -268,6 +362,11 @@ void AaaChipset::color_clock() {
 
 void AaaChipset::end_of_frame() {
   if (!display_active_) return;
+  if (mode_ == 7) {
+    render_planar_frame();
+    draw_pointer();
+    return;
+  }
   for (int y = 0; y < fb_h_; ++y) render_line(y);
 }
 
