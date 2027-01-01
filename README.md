@@ -56,7 +56,7 @@ The other 2.25 GB is for programs made for the 68060-64. They get it from `Alloc
 
 The A4091 SCSI disk can use partitions anywhere on a disk larger than 4 GB. At each start the emulator patches, in memory, the SCSI driver and the filesystem (FFS) of the Kickstart ROM. They then use 64-bit addresses, and the driver moves data directly to and from the disk image, which is also more than twice as fast for large files.
 
-- Workbench's disk windows show the right free space. On the Workbench disk, `HDToolBox`, `Format` and `Info` are changed to show and format large partitions correctly. This happens only if they are exactly the Workbench 3.1 versions.
+- Workbench's disk windows show the right free space. On the Workbench disk, `HDToolBox`, `Format` and `Info` are changed to show and format large partitions correctly, and `CPU` to know the 68060. This happens only if they are exactly the Workbench 3.1 versions.
 - New partitions: use HDToolBox, then `Format` with `Quick Format`. A full format writes every block and takes long on a large partition.
 - With 512-byte blocks a partition can have at most 133 GB. Above that, set a larger block size in HDToolBox.
 - Keep disks above 4 GB on SCSI. Kickstart's IDE driver cannot go beyond 4 GB, so on IDE the partitions there stay hidden.
@@ -65,7 +65,7 @@ The A4091 SCSI disk can use partitions anywhere on a disk larger than 4 GB. At e
 
 ## Menus
 
-The menu bar has Floppy, IDE Hard Disk, SCSI Hard Disk, Monitor and ROM. For the full one, with the other models, expansions and tools, set `all_menus=1` in `a500-roms.ini` while the emulator is closed.
+The menu bar has Floppy, IDE Hard Disk, SCSI Hard Disk, SCSI CD-ROM, CPU, Monitor and ROM. For the full one, with the other models, expansions and tools, set `all_menus=1` in `a500-roms.ini` while the emulator is closed.
 
 A disk can be attached in one place only. Attaching it somewhere else moves it. The Amiga sees IDE HD1 only when there is an IDE HD0.
 
@@ -74,6 +74,19 @@ When the boot disk is damaged, the emulator says so at the start and offers a fr
 ## CD-ROM drive
 
 The A4000 has a CD-ROM drive as SCSI unit 2 on the A4091. Use *SCSI CD-ROM > Insert CD* for an `.iso`, `.cue`, `.bin` or `.img` file. The disc appears on the Workbench as `CD0:`. The emulator adds the mount file `DEVS:DOSDrivers/CD0` to the Workbench disk once. A swapped disc appears after about four seconds. Music tracks are not played.
+
+## Choosing the processor
+
+The *CPU* menu has five processors, all with MMU and FPU. A change restarts the Amiga.
+
+- 68030 with a 68881 or a 68882
+- 68040
+- 68060
+- 68060-64, the standard: a 68060 with 64-bit registers, instructions and addresses, and an MMU for them. See [docs/M68060-64.md](docs/M68060-64.md).
+
+Only the 68060-64 reaches all 4 GB of Fast RAM; the others have the 1.75 GB that AmigaOS can use. The speed of the emulation is the same for all.
+
+Kickstart 3.1 is older than the 68060 and takes it for a 68040. The patched Kickstart sets the flag for the 68060, and Workbench's `CPU` command is patched to name it.
 
 ## Which Kickstart
 
@@ -87,6 +100,10 @@ An `.hdz` is a gzipped `.hdf`. It works wherever a hard disk does: IDE and SCSI,
 - The Amiga's changes stay in that working disk. The `.hdz` is never written, so it is also a backup: to start again from it, delete the working disk.
 - If you put another `.hdz` in its place, the old working disk is kept as `<name>.hdz.unpacked.old-1.hdf`.
 - With a ROM and a hard disk in place, the emulator starts straight into Workbench. If `media` holds both `aaa_wb31_100gb.hdz` and `.hdf`, it takes the `.hdz`.
+
+## Sound on a busy PC
+
+Sound has priority over the picture. When other programs leave too little time, the emulator shows fewer pictures and keeps the music going. It makes up for hold-ups of up to a quarter of a second. Each time the sound does run dry, it keeps 20 ms more in reserve, up to 180 ms, and goes back to 40 ms after a few quiet minutes.
 
 ## AAABoing demo
 
@@ -108,7 +125,7 @@ It runs in 42 display modes: every size from 320x256 to 1280x1024, each in these
 | 1-9 | backdrop |
 | S | display size |
 | C | colour format |
-| M | music on or off |
+| M | music on or off; the scrolling text says which |
 | Esc | exit |
 
 Each backdrop has its own scrolling layers, its own sprites in front of and behind the ball, and its own tune. They are original pictures and music, made as tributes; nothing is copied from the games.

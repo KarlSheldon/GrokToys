@@ -44,6 +44,16 @@ bool read_all_bytes(const std::string& path, std::vector<uint8_t>& out) {
   return static_cast<bool>(f.read(reinterpret_cast<char*>(out.data()), sz));
 }
 
+// As above for a file to be copied to an Amiga disk, which may be empty.
+bool read_host_file(const std::string& path, std::vector<uint8_t>& out) {
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(path, ec) && std::filesystem::file_size(path, ec) == 0 && !ec) {
+    out.clear();
+    return true;
+  }
+  return read_all_bytes(path, out);
+}
+
 bool has_cd_sync(const uint8_t* p) {
   static constexpr uint8_t kSync[12] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
                                         0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
@@ -498,7 +508,7 @@ std::string ensure_work_hdf(const std::string& preferred_path) {
 bool copy_file_to_ffs_hdf(const std::string& hdf_path, const std::string& host_file_path,
                           const std::string& amiga_name) {
   std::vector<uint8_t> fdata;
-  if (!read_all_bytes(host_file_path, fdata)) return false;
+  if (!read_host_file(host_file_path, fdata)) return false;
 
   std::string fname = amiga_name;
   if (fname.empty()) {
@@ -664,7 +674,7 @@ bool copy_file_to_ffs_hdf(const std::string& hdf_path, const std::string& host_f
       for (uint32_t i = 0; i < std::min<uint32_t>(hseq, 72u); ++i) {
         set_bit_free(get_long(eb, 24 + static_cast<int>(71 - i) * 4), true);
       }
-      uint32_t eblk = get_long(eb, 492);
+      uint32_t eblk = get_long(eb, 504);
       int eguard = 0;
       while (eblk != 0 && eblk < part_blocks && eguard++ < 4096) {
         std::vector<uint8_t> ex;
@@ -673,7 +683,7 @@ bool copy_file_to_ffs_hdf(const std::string& hdf_path, const std::string& host_f
         for (uint32_t i = 0; i < std::min<uint32_t>(eseq, 72u); ++i) {
           set_bit_free(get_long(ex, 24 + static_cast<int>(71 - i) * 4), true);
         }
-        uint32_t next_ex = get_long(ex, 492);
+        uint32_t next_ex = get_long(ex, 504);
         set_bit_free(eblk, true);
         eblk = next_ex;
       }
@@ -735,7 +745,7 @@ bool copy_file_to_ffs_hdf(const std::string& hdf_path, const std::string& host_f
     for (size_t i = 0; i < cnt; ++i) {
       put_long(ex, 24 + static_cast<int>(71 - i) * 4, dblocks[start_i + i]);
     }
-    put_long(ex, 492, (e + 1 < ext_blocks.size()) ? ext_blocks[e + 1] : 0u);
+    put_long(ex, 504, (e + 1 < ext_blocks.size()) ? ext_blocks[e + 1] : 0u);
     put_long(ex, 500, fhdr);
     put_long(ex, 508, 0xFFFFFFFDu);  // ST_FILE
     cksum_header(ex);
@@ -757,7 +767,7 @@ bool copy_file_to_ffs_hdf(const std::string& hdf_path, const std::string& host_f
   put_long(hdr, 420, 6200u);
   put_long(hdr, 424, 720u);
   write_name(hdr, 432, fname);
-  put_long(hdr, 492, ext_blocks.empty() ? 0u : ext_blocks[0]);
+  put_long(hdr, 504, ext_blocks.empty() ? 0u : ext_blocks[0]);
   put_long(hdr, 496, old_head);
   put_long(hdr, 500, root_rel);
   put_long(hdr, 508, 0xFFFFFFFDu);  // ST_FILE
@@ -1761,7 +1771,7 @@ bool build_amiga_ofs_adf_bytes(const std::string& raw_label, const std::vector<L
     std::vector<uint8_t> tmp(512, 0);
     write_name(tmp, 432, fname);
     std::copy(tmp.begin() + 432, tmp.begin() + 464, img.begin() + fbase + 432);
-    put_long(img, fbase + 492, ext_blocks.empty() ? 0u : static_cast<uint32_t>(ext_blocks[0]));
+    put_long(img, fbase + 504, ext_blocks.empty() ? 0u : static_cast<uint32_t>(ext_blocks[0]));
     put_long(img, fbase + 508, 0xFFFFFFFDu);  // ST_FILE = -3
     link_into_dir(dir_blk, fhdr, fname);
 
@@ -1777,7 +1787,7 @@ bool build_amiga_ofs_adf_bytes(const std::string& raw_label, const std::vector<L
       for (size_t i = 0; i < cnt; ++i) {
         put_long(img, ebase + 24 + static_cast<int>(71 - i) * 4, static_cast<uint32_t>(dblocks[start_idx + i]));
       }
-      put_long(img, ebase + 492, (e + 1 < ext_blocks.size()) ? static_cast<uint32_t>(ext_blocks[e + 1]) : 0u);
+      put_long(img, ebase + 504, (e + 1 < ext_blocks.size()) ? static_cast<uint32_t>(ext_blocks[e + 1]) : 0u);
       put_long(img, ebase + 500, static_cast<uint32_t>(fhdr));
       put_long(img, ebase + 508, 0xFFFFFFFDu);  // ST_FILE = -3
       checksum_block(eb);
@@ -2221,7 +2231,7 @@ bool repair_and_enrich_driver_adf(std::vector<uint8_t>& adf, const std::string& 
             if (db >= 2 && db < static_cast<uint32_t>(kTotalBlocks)) dptrs.push_back(db);
           }
         }
-        uint32_t ext = get_long(adf, lbase + 492);
+        uint32_t ext = get_long(adf, lbase + 504);
         if (ext < 2 || ext >= static_cast<uint32_t>(kTotalBlocks) || ext == static_cast<uint32_t>(cur_list_blk)) break;
         cur_list_blk = static_cast<int>(ext);
       }
@@ -3201,6 +3211,7 @@ bool create_hdf_from_host_folder(const std::string& folder_path, const std::stri
         uint32_t nxt = get_long(img, coff + 496);
         if (nxt == 0) {
           put_long(img, coff + 496, static_cast<uint32_t>(child_rel));
+          checksum_rel(static_cast<int>(cur));
           break;
         }
         cur = nxt;
@@ -3262,7 +3273,7 @@ bool create_hdf_from_host_folder(const std::string& folder_path, const std::stri
     std::vector<uint8_t> tmp(512, 0);
     write_name(tmp, 432, fname);
     std::copy(tmp.begin() + 432, tmp.begin() + 464, img.begin() + fbase + 432);
-    put_long(img, fbase + 492, ext_blocks.empty() ? 0u : static_cast<uint32_t>(ext_blocks[0]));
+    put_long(img, fbase + 504, ext_blocks.empty() ? 0u : static_cast<uint32_t>(ext_blocks[0]));
     put_long(img, fbase + 508, 0xFFFFFFFDu);  // ST_FILE = -3
     link_into_dir(dir_rel, fhdr, fname);
     checksum_rel(fhdr);
@@ -3278,7 +3289,7 @@ bool create_hdf_from_host_folder(const std::string& folder_path, const std::stri
       for (size_t i = 0; i < cnt; ++i) {
         put_long(img, ebase + 24 + static_cast<int>(71 - i) * 4, static_cast<uint32_t>(dblocks[start_idx + i]));
       }
-      put_long(img, ebase + 492, (e + 1 < ext_blocks.size()) ? static_cast<uint32_t>(ext_blocks[e + 1]) : 0u);
+      put_long(img, ebase + 504, (e + 1 < ext_blocks.size()) ? static_cast<uint32_t>(ext_blocks[e + 1]) : 0u);
       put_long(img, ebase + 500, static_cast<uint32_t>(fhdr));
       put_long(img, ebase + 508, 0xFFFFFFFDu);
       checksum_rel(eb);
@@ -3292,7 +3303,7 @@ bool create_hdf_from_host_folder(const std::string& folder_path, const std::stri
     if (entry.is_regular_file(ec)) {
       std::string fname = entry.path().filename().string();
       std::vector<uint8_t> fbytes;
-      if (read_all_bytes(entry.path().string(), fbytes)) {
+      if (read_host_file(entry.path().string(), fbytes)) {
         write_ffs_file(root_rel, fname, fbytes);
       }
     }

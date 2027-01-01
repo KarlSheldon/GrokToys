@@ -485,6 +485,7 @@ constexpr int kIdA4kAccMan = 2563;
 constexpr int kIdA4kAccPdf = 2564;
 constexpr int kIdCpuOvrAuto = 2300;   // 2300..2314: Auto, 68000, 68EC000, 68010, 68EC020, 68020, 68EC030, 68030, 68EC040, 68LC040, 68040, 68EC060, 68LC060, 68060, 68080
 constexpr int kIdCpuOvrLast = 2314;
+constexpr int kIdCpuChoice = 9100;    // 9100..9104: a500::CpuChoice
 constexpr int kIdFpuOvrAuto = 2320;   // 2320..2324: Auto, None, 68881, 68882, Internal
 constexpr int kIdFpuOvrLast = 2324;
 constexpr int kIdMmuOvrAuto = 2330;   // 2330..2335: Auto, None, 68451, 68851 (68551), 68461, Internal
@@ -777,8 +778,15 @@ int g_mouse_dy = 0;
 
 // Shared-mode WASAPI with a lock-protected ring buffer and fractional linear resampler
 // synchronized to Paula's exact sample rate (~44,336.19 Hz PAL / ~44,744.31 Hz NTSC).
+//
+// The queue starts short, for low latency. Each time it runs dry, because the PC was too busy to keep up,
+// it is made longer, and it shrinks again after a while without trouble.
 struct WasapiOut {
   static constexpr size_t kRingCap = 16384;
+  static constexpr size_t kMinTarget = 1800;   // ~40 ms
+  static constexpr size_t kMaxTarget = 8100;   // ~180 ms
+  static constexpr size_t kTargetStep = 900;   // ~20 ms
+  static constexpr ULONGLONG kCalmMs = 30000;  // without a gap before the queue gets shorter
   struct Pair {
     int16_t l = 0;
     int16_t r = 0;
@@ -793,6 +801,8 @@ struct WasapiOut {
   Pair s0;
   Pair s1;
   bool primed = false;
+  size_t target = kMinTarget;  // pairs to keep queued
+  ULONGLONG calm_since = 0;
   HANDLE stop = nullptr;
   HANDLE thread = nullptr;
   bool ready = false;
@@ -801,7 +811,7 @@ struct WasapiOut {
     InitializeCriticalSection(&cs);
     stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     thread = CreateThread(nullptr, 0, &WasapiOut::entry, this, 0, nullptr);
-    SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
+    SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL);
     ready = true;
   }
 
@@ -819,8 +829,8 @@ struct WasapiOut {
     if (!ready || pcm.empty()) return;
     EnterCriticalSection(&cs);
     if (rate > 8000.0) src_rate = rate;
-    // Cap queued audio to ~90 ms (~4000 samples) so latency stays tight after turbo bursts.
-    const size_t max_keep = 4096;
+    // Drop the oldest sound if far too much is queued, so that it does not lag behind the picture.
+    const size_t max_keep = target + 4096;
     const size_t pairs = pcm.size() / 2;
     if (count + pairs > max_keep) {
       size_t drop = (count + pairs) - max_keep;
@@ -841,6 +851,15 @@ struct WasapiOut {
       }
     }
     LeaveCriticalSection(&cs);
+  }
+
+  // More sound is needed to keep the queue at its length.
+  bool hungry() {
+    if (!ready) return false;
+    EnterCriticalSection(&cs);
+    const bool low = count < target;
+    LeaveCriticalSection(&cs);
+    return low;
   }
 
   void shutdown() {
@@ -869,8 +888,26 @@ struct WasapiOut {
   static DWORD WINAPI entry(void* self) { return static_cast<WasapiOut*>(self)->run(); }
 
   DWORD run() {
-    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return 0;
+    // Windows gives threads registered for audio time even when every core is busy.
+    using Register = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+    if (const HMODULE avrt = LoadLibraryW(L"avrt.dll")) {
+      const auto add = reinterpret_cast<Register>(reinterpret_cast<void*>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW")));
+      DWORD task = 0;
+      if (add) add(L"Pro Audio", &task);
+    }
+    // Opens the default device again after it was unplugged or changed.
+    do {
+      play();
+    } while (WaitForSingleObject(stop, 500) == WAIT_TIMEOUT);
+    if (SUCCEEDED(hr)) CoUninitialize();
+    return 0;
+  }
+
+  // Plays on the current default device until told to stop or the device goes away.
+  void play() {
+    HRESULT hr;
     IMMDeviceEnumerator* en = nullptr;
     IMMDevice* dev = nullptr;
     IAudioClient* client = nullptr;
@@ -885,7 +922,7 @@ struct WasapiOut {
     if (FAILED(hr)) goto done;
     hr = client->GetMixFormat(&mix);
     if (FAILED(hr)) goto done;
-    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 500000, 0, mix, nullptr);
+    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1000000, 0, mix, nullptr);
     if (FAILED(hr)) goto done;
     hr = client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&render));
     if (FAILED(hr)) goto done;
@@ -895,7 +932,9 @@ struct WasapiOut {
       if (FAILED(client->GetCurrentPadding(&pad))) break;
       UINT32 frames = 0;
       client->GetBufferSize(&frames);
-      UINT32 want = frames > pad ? frames - pad : 0;
+      // The device's own buffer is filled to half, or to the top while the PC is struggling.
+      if (target < kMaxTarget / 2) frames /= 2;
+      const UINT32 want = frames > pad ? frames - pad : 0;
       if (!want) continue;
       BYTE* data = nullptr;
       if (FAILED(render->GetBuffer(want, &data))) break;
@@ -907,17 +946,19 @@ struct WasapiOut {
 
       EnterCriticalSection(&cs);
       if (!primed) {
-        // Wait until at least one full Amiga frame (~880 samples) is queued before starting playback
-        // so we never underrun mid-frame.
-        if (count >= 880) {
+        if (count >= target) {
           s0 = pop_locked();
           s1 = pop_locked();
           phase = 0.0;
           primed = true;
+          calm_since = GetTickCount64();
         }
+      } else if (target > kMinTarget && GetTickCount64() - calm_since > kCalmMs) {
+        target -= kTargetStep;
+        calm_since = GetTickCount64();
       }
-      // Gentle adaptive rate control (±0.6%) keeps the ring buffer centered around ~1800 samples (~40 ms).
-      double adj = 1.0 + std::clamp((static_cast<double>(count) - 1800.0) / 160000.0, -0.006, 0.006);
+      // Gentle adaptive rate control (±0.6%) keeps the queue near its target length.
+      double adj = 1.0 + std::clamp((static_cast<double>(count) - static_cast<double>(target)) / 160000.0, -0.006, 0.006);
       double step = (src_rate / dst_rate) * adj;
 
       for (UINT32 i = 0; i < want; ++i) {
@@ -935,6 +976,7 @@ struct WasapiOut {
               if (std::abs(s1.l) < 4 && std::abs(s1.r) < 4) {
                 s0 = s1 = {};
                 primed = false;
+                target = std::min(target + kTargetStep, kMaxTarget);
               }
             }
           }
@@ -962,8 +1004,6 @@ struct WasapiOut {
     if (client) client->Release();
     if (dev) dev->Release();
     if (en) en->Release();
-    CoUninitialize();
-    return 0;
   }
 };
 
@@ -1378,7 +1418,7 @@ const wchar_t* machine_title(const a500::Config& cfg) {
   if (cfg.a3000 == 4) return L"Amiga 3000UX";
   if (cfg.a3000 == 5) return L"Amiga 3500 Tower";
   if (cfg.a4000 == 1) return L"Amiga 4000/030";
-  if (cfg.aaa) return L"GrokToys Ai-AAA A4000 (68060-64, AAA/Nyx)";
+  if (cfg.aaa) return L"GrokToys Ai-AAA A4000 (AAA/Nyx)";
   if (cfg.a4000 == 2) return L"Amiga 4000/040";
   if (cfg.a4000 == 3) return L"Amiga 4000T";
   if (cfg.cdtv) return L"Amiga CDTV";
@@ -2202,6 +2242,8 @@ void rebuild() {
 LARGE_INTEGER g_qpc_freq{};
 LARGE_INTEGER g_qpc_last{};
 double g_frame_accum = 0.0;
+ULONGLONG g_paint_ended_ms = 0;
+ULONGLONG g_paint_took_ms = 0;
 bool g_host_pen_active = false;
 ULONGLONG g_last_tablet_probe_ms = 0;
 bool g_host_tablet_present_cached = false;
@@ -2353,15 +2395,21 @@ void step_realtime_emulation(HWND hwnd) {
               static_cast<double>(g_qpc_freq.QuadPart);
   g_qpc_last = now;
   if (dt < 0.0) dt = 0.0;
-  if (dt > 0.05) dt = 0.05;  // Clamp after modal pause / window drag
   g_frame_accum += dt;
 
   const double frame_period = g_mac->is_pal() ? (1.0 / 50.0) : (1.0 / 59.94);
-  if (g_frame_accum > frame_period * 2.5) {
-    g_frame_accum = frame_period * 2.5;
-  }
+  // After a hold-up the missed frames are made up for, or the sound would have a gap as long as the
+  // hold-up. Longer ones are a closed laptop or a debugger, and are skipped.
+  constexpr double kMaxCatchUp = 0.25;
+  constexpr double kMaxBusy = 0.04;  // before the window gets a turn
+  g_frame_accum = std::min(g_frame_accum, kMaxCatchUp);
+  const auto busy = [&] {
+    LARGE_INTEGER t{};
+    QueryPerformanceCounter(&t);
+    return static_cast<double>(t.QuadPart - now.QuadPart) / static_cast<double>(g_qpc_freq.QuadPart);
+  };
   int stepped = 0;
-  while (g_frame_accum >= frame_period && stepped < 2) {
+  while (g_frame_accum >= frame_period && (stepped < 2 || busy() < kMaxBusy)) {
     g_frame_accum -= frame_period;
     poll_gamepad_input();
     flush_mouse_delta();
@@ -2374,8 +2422,31 @@ void step_realtime_emulation(HWND hwnd) {
     }
   }
   if (stepped > 0 && hwnd) {
+    // Sound comes first: while behind, show at most ten pictures a second, and spend no more than a
+    // fifth of the time on them. One a second is always shown.
+    const ULONGLONG wait = std::clamp<ULONGLONG>(g_paint_took_ms * 4, 100, 1000);
+    if (g_frame_accum >= frame_period && GetTickCount64() - g_paint_ended_ms < wait) return;
     InvalidateRect(hwnd, nullptr, FALSE);
     sync_disks_window();
+  }
+}
+
+// Keeps Windows from slowing the emulator down when other programs are busy or its window is covered.
+void ask_for_steady_timing() {
+  timeBeginPeriod(1);
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+  // PROCESS_POWER_THROTTLING_STATE: version, which settings to choose, and off for each of them.
+  struct {
+    ULONG version, control, state;
+  } throttling{1, 0, 0};
+  using Set = BOOL(WINAPI*)(HANDLE, int, LPVOID, DWORD);
+  const auto set = reinterpret_cast<Set>(
+      reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation")));
+  if (!set) return;  // Windows 7
+  constexpr int kPowerThrottling = 4;
+  for (const ULONG control : {5ul, 1ul}) {  // execution speed and timer resolution; Windows 10 knows only the first
+    throttling.control = control;
+    if (set(GetCurrentProcess(), kPowerThrottling, &throttling, sizeof throttling)) return;
   }
 }
 
@@ -2968,6 +3039,10 @@ void check_ram_menu() {
                      kIdFpuOvrAuto + std::clamp(g_cfg.fpu_override, 0, 4), MF_BYCOMMAND);
   CheckMenuRadioItem(g_menu, kIdMmuOvrAuto, kIdMmuOvrLast,
                      kIdMmuOvrAuto + std::clamp(g_cfg.mmu_override, 0, 5), MF_BYCOMMAND);
+  for (int i = 0; i < a500::kCpuChoices; ++i) {
+    CheckMenuItem(g_menu, kIdCpuChoice + i,
+                  MF_BYCOMMAND | (i == static_cast<int>(a500::cpu_choice(g_cfg)) ? MF_CHECKED : MF_UNCHECKED));
+  }
 
   // Core Chipset Versions (Agnus/Alice, Denise/Lisa, Paula, Gary/Fat Gary/Gayle/Akiko/Walker Toni FPGA, Ramsey, DMAC, Buster):
   // Enable relevant historical chip versions for the currently active Amiga model family.
@@ -7008,6 +7083,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         save_roms();
         update_window_title();
         InvalidateRect(hwnd, nullptr, FALSE);
+      } else if (id >= kIdCpuChoice && id < kIdCpuChoice + a500::kCpuChoices) {
+        a500::choose_cpu(g_cfg, static_cast<a500::CpuChoice>(id - kIdCpuChoice));
+        save_roms();
+        check_ram_menu();
+        rebuild();
       } else if (id >= kIdCpuOvrAuto && id <= kIdCpuOvrLast) {
         g_cfg.cpu_override = id - kIdCpuOvrAuto;
         save_roms();
@@ -8427,7 +8507,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DROPFILES:
       handle_dropped_files(hwnd, reinterpret_cast<HDROP>(wp), -1);
       return 0;
-    case WM_PAINT: paint(hwnd); return 0;
+    case WM_PAINT: {
+      const ULONGLONG started = GetTickCount64();
+      paint(hwnd);
+      g_paint_ended_ms = GetTickCount64();
+      g_paint_took_ms = g_paint_ended_ms - started;
+      return 0;
+    }
     case WM_DESTROY:
       release_mouse();
       save_roms();
@@ -8442,7 +8528,14 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   }
 }
 
-// The short menu bar: floppy, IDE and SCSI disks, monitor and ROMs.
+void add_cpu_choices(HMENU menu) {
+  static constexpr const wchar_t* texts[a500::kCpuChoices] = {
+      L"68030 with MMU, 68881 FPU", L"68030 with MMU, 68882 FPU", L"68040 with MMU and FPU", L"68060 with MMU and FPU",
+      L"68060-64, 64-bit, with MMU and FPU"};
+  for (int i = 0; i < a500::kCpuChoices; ++i) AppendMenuW(menu, MF_STRING, kIdCpuChoice + i, texts[i]);
+}
+
+// The short menu bar: floppy, IDE and SCSI disks, CD-ROM, CPU, monitor and ROMs.
 HMENU make_short_menu() {
   HMENU bar = CreateMenu();
   const auto add = [](HMENU menu, int id, const wchar_t* text) {
@@ -8484,6 +8577,8 @@ HMENU make_short_menu() {
   HMENU cd = menu(L"SCSI CD-ROM");
   add(cd, kIdCdInsert, L"Insert CD (.iso, .cue, .bin, .img)...");
   add(cd, kIdCdEject, L"Eject CD");
+
+  add_cpu_choices(menu(L"CPU"));
 
   HMENU monitor = menu(L"Monitor");
   for (int i = 0; i < kViewResCount; ++i) {
@@ -9245,6 +9340,8 @@ HMENU make_menu() {
   HMENU cpu_ovr = CreateMenu();
   AppendMenuW(cpu_ovr, MF_STRING | MF_CHECKED, kIdCpuOvrAuto + 0, L"Auto (Use Machine / Expansion Default)");
   AppendMenuW(cpu_ovr, MF_SEPARATOR, 0, nullptr);
+  add_cpu_choices(cpu_ovr);
+  AppendMenuW(cpu_ovr, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(cpu_ovr, MF_STRING, kIdCpuOvrAuto + 1, L"MC68000 (24-bit Address Bus)");
   AppendMenuW(cpu_ovr, MF_STRING, kIdCpuOvrAuto + 2, L"MC68EC000 (24-bit Embedded 68000)");
   AppendMenuW(cpu_ovr, MF_STRING, kIdCpuOvrAuto + 3, L"MC68010 (VBR, SFC/DFC, MOVES, RTD, Loop Mode)");
@@ -9627,6 +9724,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   // With a ROM and a hard disk the Amiga boots at once; otherwise the start screen waits.
   const bool boot_now = is_file(g_cfg.kickstart) && (is_file(g_cfg.scsi_hd0) || is_file(g_cfg.hdf)) &&
                         g_mac->hd_image_error().empty();
+  ask_for_steady_timing();
   g_audio.start();
 
   HICON h_icon_big = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(101), IMAGE_ICON,
@@ -9686,6 +9784,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       do {
         flush_mouse_delta();
         g_mac->run_frame();
+        // Frames go by faster than they sound, so take one whenever the queue has room.
+        if (g_audio.hungry()) g_audio.submit(g_mac->audio_stereo(), g_mac->audio_sample_rate());
         if (g_mac->debug_bp_hit()) {
           a500::asmide::notify_emulation_step();
           break;
@@ -9696,7 +9796,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
       ULONGLONG now = GetTickCount64();
       if (g_mac && (now - last_paint_ms >= 16 || !g_mac->turbo_io_active())) {
         last_paint_ms = now;
-        g_audio.submit(g_mac->audio_stereo(), g_mac->audio_sample_rate());
         InvalidateRect(g_hwnd, nullptr, FALSE);
         sync_disks_window();
         UpdateWindow(g_hwnd);

@@ -2,6 +2,7 @@
 
 #include "a500/machine.hpp"
 
+#include <array>
 #include <algorithm>
 #include <cstring>
 
@@ -13,6 +14,7 @@ Chipset::Chipset(Machine& m) : m_(m), fb_(MAX_FB_W * MAX_FB_H, 0) {
 }
 
 void Chipset::reset() {
+  clxdat_read_ = false;
   chip_mask_ = m_.agnus_dma_mask() | 0x1FFFFEu;
   std::memset(r_, 0, sizeof(r_));
   std::memset(palette_rgb_, 0, sizeof(palette_rgb_));
@@ -689,6 +691,7 @@ uint16_t Chipset::read(uint32_t offset) {
     case 0x00E: {
       uint16_t v = r16(0x00E);
       w16(0x00E, 0);
+      clxdat_read_ = true;
       return v;
     }
     case 0x010: return adkcon;
@@ -1255,6 +1258,33 @@ void Chipset::fetch_bitplanes_if_due() {
   }
 }
 
+// Bit n of a byte as bit 0 of byte n
+static constexpr auto kSpreadBits = [] {
+  std::array<uint64_t, 256> t{};
+  for (int v = 0; v < 256; ++v) {
+    for (int b = 0; b < 8; ++b) t[static_cast<size_t>(v)] |= static_cast<uint64_t>((v >> b) & 1) << (b * 8);
+  }
+  return t;
+}();
+
+void Chipset::drop_shifted_bits(int count) {
+  for (int odd = 0; odd < 2; ++odd) {
+    int& bits = odd ? bpl_bits_pf2_ : bpl_bits_pf1_;
+    const int n = std::min(count, bits);
+    if (n <= 0) continue;
+    for (int p = odd; p < bpu_; p += 2) {
+      uint64_t* s = bpl_shift_[p];
+      if (bits <= 64) {
+        s[0] >>= n;
+        continue;
+      }
+      for (int k = 0; k < 4; ++k) s[k] = (s[k] >> n) | (s[k + 1] << (64 - n));
+      s[4] >>= n;
+    }
+    bits -= n;
+  }
+}
+
 void Chipset::render_pixels_for_clock() {
   if (frame == 0 && vpos == 0 && hpos < hbstrt_cck_) return;
   int denise_h = (hpos < hbstrt_cck_) ? (hpos + htotal_ccks_) : hpos;
@@ -1270,6 +1300,12 @@ void Chipset::render_pixels_for_clock() {
 
   if (!on_screen && !shift_active) return;
 
+  if (hidden && !clxdat_read_) {
+    // The AAA display is on the monitor. Nothing here can be seen, but the bits have to go.
+    if (shift_active) drop_shifted_bits(shres_ ? 8 : (hires_ ? 4 : 2));
+    return;
+  }
+
   const uint32_t* pal = (shres_ && !aga) ? palette_shres_ : palette_rgb_;
   uint32_t bg_color = pal[bplam_];
   uint32_t border_rgb = brdrblnk_ ? 0x000000u : bg_color;
@@ -1281,6 +1317,8 @@ void Chipset::render_pixels_for_clock() {
   uint32_t* row0 = nullptr;
   uint32_t* row1 = nullptr;
   int x0 = 0;
+  bool spr_here = false;
+  bool whole_cck = false;
   if (on_screen) {
     x0 = h_rel * frame_px_per_cck_;
     if (!frame_laced_) {
@@ -1308,6 +1346,8 @@ void Chipset::render_pixels_for_clock() {
       if (!any_spr_in_cck) spr_visible = false;
     }
     bool whole_cck_diw = !in_diw || (denise_h * 8 >= diw_hstart_shres_ && denise_h * 8 + 8 <= diw_hstop_shres_);
+    spr_here = spr_visible;
+    whole_cck = whole_cck_diw;
     if (!shift_active && !spr_visible && whole_cck_diw) {
       uint32_t fill = in_diw ? bg_color : border_rgb;
       for (int k = 0; k < frame_px_per_cck_; ++k) row0[x0 + k] = fill;
@@ -1320,6 +1360,31 @@ void Chipset::render_pixels_for_clock() {
 
   int count = shres_ ? 8 : (hires_ ? 4 : 2);
   int px_rep = frame_px_per_cck_ / count;
+
+  // Plain bitplanes without a sprite: gather the colour numbers of all pixels at once.
+  if (on_screen && !spr_here && whole_cck && !ham_ && !dual_ && !ehb_ && !(shres_ && !aga)) {
+    uint64_t pixels = 0;  // one byte each, the first pixel in the lowest
+    if (in_diw) {
+      for (int p = 0; p < bpu_; ++p) {
+        const int n = std::min(count, (p & 1) ? bpl_bits_pf2_ : bpl_bits_pf1_);
+        if (n > 0) pixels |= kSpreadBits[bpl_shift_[p][0] & ((1u << n) - 1u)] << p;
+      }
+    }
+    drop_shifted_bits(count);
+    const uint32_t pal_mask = aga ? 0xFF : 0x1F;
+    uint32_t* out0 = row0 + x0;
+    uint32_t* out1 = row1 ? row1 + x0 : nullptr;
+    for (int i = 0; i < count; ++i, pixels >>= 8) {
+      const uint32_t pix = static_cast<uint32_t>(pixels & 0xFFu);
+      const uint32_t rgb = pix ? pal[(pix ^ bplam_) & pal_mask] : in_diw ? bg_color : border_rgb;
+      for (int k = 0; k < px_rep; ++k) *out0++ = rgb;
+      if (out1) {
+        for (int k = 0; k < px_rep; ++k) *out1++ = rgb;
+      }
+    }
+    return;
+  }
+
   bool spr_visible = on_screen && (active_spr_mask_ != 0) && (in_diw || !brdrblnk_);
   if (spr_visible) {
     bool any_spr_in_cck = false;

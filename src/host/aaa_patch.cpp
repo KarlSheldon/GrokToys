@@ -230,9 +230,6 @@ std::vector<uint8_t> build_68060_library() {
   a.w(0x2440);           // movea.l d0,a2            ; a2 = libBase
   a.w2(0x254E, 0x0022);  // move.l  a6,$22(a2)       ; SysBase
   a.w2(0x2548, 0x0026);  // move.l  a0,$26(a2)       ; SegList
-  // Advertise 68060 + internal FPU in ExecBase->AttnFlags (+$128)
-  a.w2(0x006E, 0x00FF);
-  a.w(0x0128);           // ori.w   #$00FF,$0128(a6)
   // Is this a 68060-64? GETMEM64 is an illegal instruction elsewhere: catch that for this task.
   a.w2(0x266E, 0x0114);  // movea.l ThisTask(a6),a3
   a.w2(0x282B, 0x0032);  // move.l  tc_TrapCode(a3),d4
@@ -249,6 +246,9 @@ std::vector<uint8_t> build_68060_library() {
   a.w2(0x2541, 0x0036);  // move.l  d1,$36(a2)       ; Fast64SizeLo
   a.w2(0x257C, 0x3036);
   a.w2(0x3034, 0x003A);  // move.l  #'0604',$3A(a2)  ; 68060-64 signature, zero without one
+  // Only now it is known to be a 68060. On an older CPU these flags would crash exec.
+  a.w2(0x006E, 0x00FF);
+  a.w(0x0128);           // ori.w   #$00FF,$0128(a6)   ; AttnFlags: 68060 and its FPU
   a.w(0x2A4E);           // movea.l a6,a5
   a.w(0x2C4A);           // movea.l a2,a6
   a.w(0x6100);
@@ -428,7 +428,7 @@ std::vector<uint8_t> build_68060_library() {
   a.label("libname");
   a.cstr("68060.library");
   a.label("libid");
-  a.cstr("68060 46.3 (01.01.2027) GrokToys 68060-64\r\n");
+  a.cstr("68060 46.4 (01.01.2027) GrokToys 68060-64\r\n");
 
   return a.build();
 }

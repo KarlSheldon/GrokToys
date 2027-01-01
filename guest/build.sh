@@ -41,9 +41,9 @@ with open(sys.argv[2], "w", newline="\n") as f:
 print(f"lib68060: {len(d)} bytes")
 PY
 
-# Replacements for parts of three disk programs of Workbench 3.1
+# Replacements for parts of four programs of Workbench 3.1
 cd ../disktools
-for f in hdtoolbox format info; do
+for f in hdtoolbox format info cpu; do
   $CC -m68000 -c $f.S -o "$OUT/$f.o"
   m68k-linux-gnu-ld -Ttext=0 --section-start=.ranges=0x100000 -e 0 "$OUT/$f.o" -o "$OUT/$f.elf"
 done

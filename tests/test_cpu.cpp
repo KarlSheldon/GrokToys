@@ -946,6 +946,74 @@ int main() {
   expect((cpu.sr & 0x0001u) != 0u && (cpu.sr & 0x0010u) != 0u,
          "ROXL with count==0 sets Carry flag equal to Extend flag (M68000PRM)");
 
+  // 68000 details that differ from the later processors, checked against recordings of a real one.
+  ram.is_030 = false;
+  const auto run68k = [&](std::initializer_list<uint16_t> code, uint16_t sr) {
+    plant(cpu, ram, 0x400, code);
+    cpu.sr = sr;
+    cpu.a[7] = 0x3000u;
+    const uint64_t before = cpu.cycles;
+    cpu.step();
+    return static_cast<int>(cpu.cycles - before);
+  };
+  cpu.d[0] = 1u;
+  cpu.d[1] = 2u;
+  run68k({0xB041}, 0x2010u);  // CMP.W D1,D0
+  expect((cpu.sr & 0x1Fu) == 0x19u, "CMP sets N and C and leaves X alone");
+
+  run68k({0x4E57, 0xFFF0}, 0x2000u);  // LINK A7,#-16
+  expect(ram.r32(0x2FFCu) == 0x2FFCu && cpu.a[7] == 0x2FECu, "LINK A7 stores the stack pointer after the push");
+
+  cpu.a[0] = 0x2000u;
+  ram.w32(0x2000u, 0x11111111u);
+  ram.w32(0x2004u, 0x22222222u);
+  run68k({0x4CD8, 0x0101}, 0x2000u);  // MOVEM.L (A0)+,D0/A0
+  expect(cpu.d[0] == 0x11111111u && cpu.a[0] == 0x2008u, "MOVEM (An)+ leaves the final address in An");
+
+  cpu.a[0] = 0x2000u;
+  run68k({0x48E0, 0x0080}, 0x2000u);  // MOVEM.L A0,-(A0)
+  expect(ram.r32(0x1FFCu) == 0x2000u, "a 68000 MOVEM -(An) stores the An it started with");
+  ram.is_030 = true;
+  cpu.a[0] = 0x2000u;
+  run68k({0x48E0, 0x0080}, 0x2000u);
+  expect(ram.r32(0x1FFCu) == 0x1FFCu, "a 68030 MOVEM -(An) stores the decremented An");
+  ram.is_030 = false;
+
+  cpu.d[0] = 0x0000000Fu;
+  cpu.d[1] = 0x00000001u;
+  run68k({0xC101}, 0x2000u);  // ABCD D1,D0
+  expect((cpu.d[0] & 0xFFu) == 0x16u, "ABCD corrects a digit that is not decimal");
+
+  cpu.d[0] = 76543u;
+  cpu.d[1] = 1u;
+  expect(run68k({0x80C1}, 0x2000u) == 10, "DIVU that overflows takes 10 cycles");
+  cpu.d[0] = 0xFFFFu;
+  cpu.d[1] = 1u;
+  const int ones = run68k({0x80C1}, 0x2000u);
+  cpu.d[0] = 0u;
+  const int zeros = run68k({0x80C1}, 0x2000u);
+  expect(ones >= 76 && zeros <= 136 && ones < zeros, "DIVU time depends on the quotient, from 76 to 136 cycles");
+
+  cpu.d[0] = 0u;
+  cpu.d[1] = 3u;
+  const int low_bit = run68k({0x03C0}, 0x2000u);  // BSET D1,D0
+  cpu.d[1] = 19u;
+  expect(low_bit == 6 && run68k({0x03C0}, 0x2000u) == 8, "BSET on a register is faster for bits 0 to 15");
+
+  // Address error: a read through an odd pointer, then a jump to an odd address.
+  ram.w32(3 * 4, 0x0800u);
+  cpu.a[0] = 0x2001u;
+  run68k({0x3010}, 0x2704u);  // MOVE.W (A0),D0
+  expect(cpu.pc == 0x0800u && ram.r16(0x2FF2u) == 0x3015u && ram.r32(0x2FF4u) == 0x2001u &&
+             ram.r16(0x2FF8u) == 0x3010u && ram.r16(0x2FFAu) == 0x2704u && ram.r32(0x2FFCu) == 0x0400u,
+         "address error frame for a read");
+  cpu.a[0] = 0x2001u;
+  run68k({0x4ED0}, 0x2700u);  // JMP (A0)
+  cpu.step();
+  expect(cpu.pc == 0x0800u && ram.r16(0x2FF2u) == 0x4EDEu && ram.r32(0x2FF4u) == 0x2001u &&
+             ram.r16(0x2FF8u) == 0x4ED0u && ram.r32(0x2FFCu) == 0x1FFDu,
+         "address error frame for a jump");
+
   if (g_failed) {
     std::fprintf(stderr, "%d cpu checks failed\n%s\n", g_failed, cpu.dump_state().c_str());
     return 1;

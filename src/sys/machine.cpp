@@ -68,6 +68,30 @@ void LargeRamBuffer::assign(size_t bytes, uint8_t fill) {
   vm_owned_ = false;
 }
 
+CpuChoice cpu_choice(const Config& cfg) {
+  if (cfg.mmu_override != 0 && cfg.mmu_override != 5) return CpuChoice::Other;
+  if (cfg.cpu_override == 7 && cfg.fpu_override == 2) return CpuChoice::M68030_68881;
+  if (cfg.cpu_override == 7 && (cfg.fpu_override == 3 || (cfg.fpu_override == 0 && cfg.a4000 != 0))) return CpuChoice::M68030_68882;
+  if (cfg.fpu_override != 0 && cfg.fpu_override != 4) return CpuChoice::Other;
+  if (cfg.cpu_override == 10) return CpuChoice::M68040;
+  if (cfg.cpu_override == 13) return cfg.cpu64 ? CpuChoice::M68060_64 : CpuChoice::M68060;
+  return CpuChoice::Other;
+}
+
+void choose_cpu(Config& cfg, CpuChoice choice) {
+  if (choice == CpuChoice::Other) return;
+  const bool is_030 = choice == CpuChoice::M68030_68881 || choice == CpuChoice::M68030_68882;
+  cfg.cpu_override = is_030 ? 7 : choice == CpuChoice::M68040 ? 10 : 13;
+  cfg.fpu_override = choice == CpuChoice::M68030_68881 ? 2 : is_030 ? 3 : 0;
+  cfg.mmu_override = 0;
+  cfg.cpu64 = choice == CpuChoice::M68060_64;
+}
+
+const char* cpu_choice_name(CpuChoice choice) {
+  static constexpr const char* names[] = {"68030 + 68881", "68030 + 68882", "68040", "68060", "68060-64", "other CPU"};
+  return names[static_cast<int>(choice)];
+}
+
 size_t Machine::z3_32_size() const {
   if (aaa_patch_.large_memory) return static_cast<size_t>(z3_pieces_) << 24;
   return std::min<size_t>(z3_ram_.size(), 512u * 1024u * 1024u);
@@ -349,8 +373,7 @@ Machine::Machine(Config cfg)
   }
   if (cfg_.aaa) {
     cfg_.a4000 = cfg_.a4000 ? cfg_.a4000 : 2;
-    cfg_.cpu64 = true;
-    if (cfg_.cpu_override == 0) cfg_.cpu_override = 13;
+    if (cfg_.cpu_override == 0) choose_cpu(cfg_, CpuChoice::M68060_64);
     cfg_.z3_ram_mb = cfg_.aaa_fast_mb > 0 ? cfg_.aaa_fast_mb : 4096;
     if (cfg_.commodore_scsi_ctrl == 0 && !cfg_.a2090 && cfg_.scsi_card == 0) {
       if (cfg_.scsi_hd0.empty() && cfg_.scsi_hd1.empty() && cfg_.hdf.empty()) {
@@ -3754,6 +3777,10 @@ void Machine::apply_cia_sync() {
 }
 
 uint8_t Machine::read8(uint32_t addr) {
+  if (const uint8_t* p = motherboard_ram(addr, 1)) {
+    apply_ramsey_bus_timing();
+    return *p;
+  }
   if ((addr & 0xFFFF0000u) == 0xFF000000u) {
     addr = 0x00E80000u | (addr & 0xFFFFu);
   }
@@ -4053,6 +4080,11 @@ uint8_t Machine::read8(uint32_t addr) {
 }
 
 void Machine::write8(uint32_t addr, uint8_t value) {
+  if (uint8_t* p = motherboard_ram(addr, 1)) {
+    apply_ramsey_bus_timing();
+    *p = value;
+    return;
+  }
   if ((addr & 0xFFFF0000u) == 0xFF000000u) {
     addr = 0x00E80000u | (addr & 0xFFFFu);
   }
@@ -4364,6 +4396,15 @@ uint16_t Machine::read16(uint32_t addr) {
   if (in_cpu_step_ && addr == cpu_.a[4] && addr != showconfig_patched_addr_ && addr >= 0x400u) {
     maybe_populate_showconfig_table(addr);
   }
+  // Nearly all accesses are to the motherboard's Fast RAM or to Kickstart. No card can be there.
+  if (const uint8_t* p = motherboard_ram(addr, 2)) {
+    apply_ramsey_bus_timing();
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+  }
+  if ((addr & 0xFFF80001u) == 0x00F80000u && !cfg_.a1000 && !kick_.empty()) {
+    const uint32_t off = (addr - 0x00F80000u) & (kick_.size() == 256 * 1024 ? 0x3FFFFu : 0x7FFFFu);
+    if (off + 1 < kick_.size()) return static_cast<uint16_t>((static_cast<uint16_t>(kick_[off]) << 8) | kick_[off + 1]);
+  }
   if (addr >= 0x01000000u) {
     if (!cpu_24bit_bus()) {
       if (cfg_.walker) {
@@ -4556,6 +4597,12 @@ uint16_t Machine::read16(uint32_t addr) {
 }
 
 void Machine::write16(uint32_t addr, uint16_t value) {
+  if (uint8_t* p = motherboard_ram(addr, 2)) {
+    apply_ramsey_bus_timing();
+    p[0] = static_cast<uint8_t>(value >> 8);
+    p[1] = static_cast<uint8_t>(value);
+    return;
+  }
   if ((addr & 0xFFFF0000u) == 0xFF000000u) {
     addr = 0x00E80000u | (addr & 0xFFFFu);
   }
@@ -5591,7 +5638,7 @@ std::string Machine::cpu_label() const {
   if (sam460_active()) return sam460_.cpu_label();
   if (pegasos2_active()) return pegasos2_.cpu_label();
   std::string s;
-  bool custom_speed_tag = true;
+  bool custom_speed_tag = true, cpu_named = false;
   const char* cstorm_cpu = (cfg_.cstorm_68k_type == 0) ? "MC68040" : "MC68060";
   if (cfg_.a4000 != 0) {
     std::string mname = (cfg_.a4000 == 3) ? "A4000T" : (cfg_.a4000 == 2 ? "A4000/040" : "A4000/030");
@@ -5655,8 +5702,12 @@ std::string Machine::cpu_label() const {
     } else if (cfg_.a4000_accel == 20) {
       s = mname + " + RCS X-Calibur: MC68040 @ " + std::to_string(cfg_.a4000_accel_mhz) + " MHz + " +
           std::to_string(cfg_.a4000_accel_ram_mb) + " MB 64-bit Burst RAM";
-    } else if (cfg_.aaa && cfg_.cpu64) {
-      s = "A4000 (AAA/Nyx): 68060-64 (" + std::to_string(cfg_.a4000_ram_mb + cfg_.z3_ram_mb) + " MB Fast)";
+    } else if (cfg_.aaa && cpu_choice(cfg_) != CpuChoice::Other) {
+      const CpuChoice cpu = cpu_choice(cfg_);
+      // Only the 68060-64 reaches the memory that AmigaOS does not see.
+      const int mb = cfg_.a4000_ram_mb + (cpu == CpuChoice::M68060_64 ? cfg_.z3_ram_mb : static_cast<int>(z3_32_size() >> 20));
+      s = std::string("A4000 (AAA/Nyx): ") + cpu_choice_name(cpu) + " (" + std::to_string(mb) + " MB Fast)";
+      cpu_named = true;
     } else if (cfg_.a4000 >= 2) {
       s = mname + (cfg_.aaa ? " (AAA/Nyx)" : " (AGA)") + ": MC68040 (MMU/FPU) @ 25 MHz (" + std::to_string(cfg_.a4000_ram_mb) + " MB Fast)";
     } else {
@@ -5826,7 +5877,7 @@ std::string Machine::cpu_label() const {
       s += ")";
     }
   }
-  if (cfg_.cpu_override > 0 && custom_speed_tag) {
+  if (cfg_.cpu_override > 0 && custom_speed_tag && !cpu_named) {
     static const char* kCpuNames[] = {
         "Auto", "68000", "68EC000", "68010", "68EC020", "68020", "68EC030", "68030",
         "68EC040", "68LC040", "68040", "68EC060", "68LC060", "68060", "68080 Viper"};
@@ -5834,13 +5885,13 @@ std::string Machine::cpu_label() const {
       s += std::string(" [CPU: ") + kCpuNames[cfg_.cpu_override] + "]";
     }
   }
-  if (cfg_.fpu_override > 0) {
+  if (cfg_.fpu_override > 0 && !cpu_named) {
     static const char* kFpuNames[] = {"Auto", "No FPU", "68881", "68882", "Internal FPU"};
     if (cfg_.fpu_override >= 1 && cfg_.fpu_override <= 4) {
       s += std::string(" [FPU: ") + kFpuNames[cfg_.fpu_override] + "]";
     }
   }
-  if (cfg_.mmu_override > 0) {
+  if (cfg_.mmu_override > 0 && !cpu_named) {
     static const char* kMmuNames[] = {"Auto", "No MMU", "68451", "68851", "68461", "Internal MMU"};
     if (cfg_.mmu_override >= 1 && cfg_.mmu_override <= 5) {
       s += std::string(" [MMU: ") + kMmuNames[cfg_.mmu_override] + "]";
@@ -6576,6 +6627,17 @@ void Machine::prepare_for_ram_injection(uint32_t target_addr, bool for_execution
 void Machine::run_cycles(uint64_t cycles) {
   uint64_t start = cpu_.cycles;
   const bool check_bps = !debug_breakpoints_.empty() || debug_temp_bp_active_;
+  models_known_ = false;
+  cpu_model_now_ = cpu_model();
+  mmu_model_now_ = mmu_model();
+  bus_24bit_now_ = cpu_24bit_bus();
+  models_known_ = true;
+  const struct Forget {
+    bool& known;
+    ~Forget() { known = false; }
+  } forget{models_known_};
+  cpu_.refresh_cpu_cache();
+  chipset_.hidden = cfg_.aaa && aaa_.display_active();
   while (cpu_.cycles - start < cycles && !cpu_.halted) {
     if (check_bps) {
       const uint32_t cur_pc = cpu_.pc & ~1u;
@@ -6601,11 +6663,25 @@ void Machine::run_cycles(uint64_t cycles) {
         }
       }
     }
+    // A stopped CPU only waits for an interrupt, in steps of four cycles.
+    if (cpu_.stopped && !check_bps && !chip_bus_ && !ppc_.enabled() && interrupt_level() == 0) {
+      do {
+        const uint64_t left = (cycles - (cpu_.cycles - start) + 3) / 4;
+        const int to_clock = cck_accum_ + 4 >= fast_div_ ? 1 : (fast_div_ - cck_accum_ + 3) / 4;
+        const int steps = static_cast<int>(std::min<uint64_t>(left, static_cast<uint64_t>(to_clock)));
+        cpu_.wait_stopped(steps);
+        cck_accum_ += steps * 4;
+        int ccks = 0;
+        for (; cck_accum_ >= fast_div_; ++ccks) cck_accum_ -= fast_div_;
+        if (ccks > 0) advance_color_clocks(ccks);
+      } while (cpu_.cycles - start < cycles && interrupt_level() == 0);
+      continue;
+    }
     uint64_t before = cpu_.cycles;
     bool was_halted = cpu_.halted;
     already_clocked_ = 0;
     in_cpu_step_ = true;
-    cpu_.step();
+    cpu_.step_same_model();
     in_cpu_step_ = false;
     if (cpu_.halted && !was_halted && faults_logged_ < 8) {
       note(cpu_.dump_state());
@@ -7591,7 +7667,7 @@ Machine::MemoryRegionProps Machine::memory_region_props(uint32_t addr) const {
   }
 
   if (const_cast<Machine*>(this)->z3_ptr(addr, 1) != nullptr) {
-    p.name = cfg_.aaa ? "68060-64 Fast RAM (4 GB / Zorro III)" : "Zorro III 32-Bit Fast RAM";
+    p.name = cfg_.aaa ? "AAA Fast RAM (Zorro III)" : "Zorro III 32-Bit Fast RAM";
     p.base_addr = (ram_exp_.base_addr() >= 0x10000000u) ? ram_exp_.base_addr() : 0x40000000u;
     p.size_kb = static_cast<uint32_t>(z3_ram_.size() / 1024u);
     p.bus_width_bits = cfg_.cpu64 ? 64 : 32;

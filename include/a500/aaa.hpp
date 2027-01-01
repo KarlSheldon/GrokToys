@@ -23,7 +23,9 @@ class AaaChipset {
   uint32_t read32(uint32_t off12);
   void write32(uint32_t off12, uint32_t value);
 
-  void color_clock();
+  void color_clock() {
+    if (mary_audio_ && ++mary_wait_ >= mary_next_) mary_event();
+  }
   void end_of_frame();
   void mix_audio(std::vector<int16_t>& pcm);
 
@@ -37,7 +39,10 @@ class AaaChipset {
 
   // Mary audio / disk extras & AAA ScreenMode registration state
   bool mary_audio_enabled() const { return mary_audio_; }
-  void set_mary_audio(bool on) { mary_audio_ = on; }
+  void set_mary_audio(bool on) {
+    mary_catch_up();
+    mary_audio_ = on;
+  }
   bool screenmodes_registered() const { return screenmodes_registered_; }
 
  private:
@@ -56,6 +61,11 @@ class AaaChipset {
   int aud_cnt_[8]{};
   int16_t aud_sample_[8]{};
   int mary_div_ = 0;
+  int mary_wait_ = 0;  // colour clocks since the counters were brought up to date
+  int mary_next_ = 1;  // and how many until the next sample is due
+  void mary_catch_up();
+  void mary_event();
+  void mary_clock();
   std::vector<int> mary_pcm_;  // left/right pairs of this frame
   bool mary_audio_ = true;
   uint16_t ram_request_ = 0;  // upper half of a write to $DFF498

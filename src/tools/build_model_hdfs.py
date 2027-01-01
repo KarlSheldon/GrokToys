@@ -76,7 +76,7 @@ def read_ofs_file(data, part_off, fhdr_rel):
             dblk = data[doff : doff + 512]
             dsz = get_u32(dblk, 12)
             out.extend(dblk[24 : 24 + dsz])
-        cur = get_u32(blk, 492)  # extension block
+        cur = get_u32(blk, 504)  # extension block
     fsize = get_u32(data, part_off + fhdr_rel * 512 + 324)
     return bytes(out[:fsize])
 
@@ -135,7 +135,7 @@ def collect_used_blocks(img, root_rel=ROOT_REL_40MB):
                             dp = get_u32(img, coff + 24 + j * 4)
                             if dp != 0:
                                 used.add(dp)
-                        cur = get_u32(img, coff + 492)
+                        cur = get_u32(img, coff + 504)
                 ptr = get_u32(img, eoff + 496)
 
     visit_dir(root_rel)
@@ -227,6 +227,15 @@ def ensure_dir(img, used_blocks, parent_rel, name):
     return drel
 
 
+def file_exists(img, rel_path):
+    rel = ROOT_REL_40MB
+    for name in [p for p in rel_path.split("/") if p]:
+        rel, _ = find_entry_in_dir(img, rel, name)
+        if rel == 0:
+            return False
+    return True
+
+
 def inject_file(img, used_blocks, rel_path, content, prot=0, days=5000, mins=0, ticks=0, comment=""):
     parts = [p for p in rel_path.split("/") if p]
     parent_rel = ROOT_REL_40MB
@@ -279,7 +288,7 @@ def inject_file(img, used_blocks, rel_path, content, prot=0, days=5000, mins=0, 
         for j, dptr in enumerate(grp):
             put_u32(img, eoff + 24 + (71 - j) * 4, dptr)
         next_ext = ext_blks[e_idx + 1] if (e_idx + 1) < len(ext_blks) else 0
-        put_u32(img, eoff + 492, next_ext)
+        put_u32(img, eoff + 504, next_ext)
         put_u32(img, eoff + 500, fhdr_rel)  # parent = file header
         put_i32(img, eoff + 508, -3)  # ST_FILE
         update_block_csum(img, eblk_rel, 5)
@@ -302,7 +311,7 @@ def inject_file(img, used_blocks, rel_path, content, prot=0, days=5000, mins=0, 
     put_u32(img, foff + 424, mins)
     put_u32(img, foff + 428, ticks)
     write_bstr(img, foff + 432, 30, fname)
-    put_u32(img, foff + 492, ext_blks[0] if ext_blks else 0)
+    put_u32(img, foff + 504, ext_blks[0] if ext_blks else 0)
     put_u32(img, foff + 500, parent_rel)
     put_i32(img, foff + 508, -3)  # ST_FILE
     update_block_csum(img, fhdr_rel, 5)
@@ -336,6 +345,8 @@ def clone_and_customize_40mb(base_img_bytes, boot_block_1024, extra_driver_adfs=
             for rel_path, content in sorted(adf_files.items()):
                 low = rel_path.lower()
                 if low == "s/startup-sequence" or low == "readme.txt":
+                    continue
+                if file_exists(img, rel_path):  # never replace a file of the system's own
                     continue
                 inject_file(img, used, rel_path, content)
 

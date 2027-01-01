@@ -106,16 +106,35 @@ sinit:	movem.l	%d2-%d7/%a2-%a6,-(%sp)
 	movem.l	(%sp)+,%d2-%d7/%a2-%a6
 	rts
 minit:	movem.l	%d2-%d7/%a2-%a6,-(%sp)
+	lea	mark060(%pc),%a5
+	jsr	-30(%a6)		| Supervisor
 	move.l	%a6,-(%sp)
 	bsr.w	mem_init
 	addq.l	#4,%sp
 	movem.l	(%sp)+,%d2-%d7/%a2-%a6
 	rts
+| Kickstart 3.1 takes a 68060 for a 68040. Only a 68060 has the register PCR, which names it.
+mark060:
+	or.w	#0x0700,%sr
+	movec	%vbr,%a0
+	move.l	16(%a0),%d1		| the vector for illegal instructions
+	lea	1f(%pc),%a1
+	move.l	%a1,16(%a0)
+	move.l	%sp,%a1
+	moveq	#0,%d0
+	.short	0x4E7A,0x0808		| movec PCR,d0
+1:	move.l	%a1,%sp
+	move.l	%d1,16(%a0)
+	swap	%d0
+	cmp.w	#0x0430,%d0
+	bne.s	2f
+	or.w	#0x80,296(%a6)		| AttnFlags: AFF_68060
+2:	rte
 name:	.asciz	"aaamodes"
 idstr:	.asciz	"aaamodes 1.1 (1.1.2027)\r\n"
 sname:	.asciz	"scsi64"
 sidstr:	.asciz	"scsi64 1.0 (1.1.2027)\r\n"
 mname:	.asciz	"aaamem"
-midstr:	.asciz	"aaamem 1.0 (1.1.2027)\r\n"
+midstr:	.asciz	"aaamem 1.1 (1.1.2027)\r\n"
 	.even
 	.section .note.GNU-stack,"",@progbits

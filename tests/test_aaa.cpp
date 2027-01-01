@@ -827,6 +827,46 @@ static void test_kickstart_without_workbench() {
   fs::remove_all(dir);
 }
 
+// The processors of the CPU menu.
+static void test_cpu_choices() {
+  using a500::CpuChoice;
+  using Bus = a500::Bus;
+  struct Want {
+    CpuChoice choice;
+    Bus::CpuModel cpu;
+    Bus::FpuModel fpu;
+    Bus::MmuModel mmu;
+    bool is_64;
+    const char* label;
+  };
+  const Want want[] = {
+      {CpuChoice::M68030_68881, Bus::CpuModel::M68030, Bus::FpuModel::M68881, Bus::MmuModel::Internal68030, false, ": 68030 + 68881 ("},
+      {CpuChoice::M68030_68882, Bus::CpuModel::M68030, Bus::FpuModel::M68882, Bus::MmuModel::Internal68030, false, ": 68030 + 68882 ("},
+      {CpuChoice::M68040, Bus::CpuModel::M68040, Bus::FpuModel::Internal68040, Bus::MmuModel::Internal68040, false, ": 68040 ("},
+      {CpuChoice::M68060, Bus::CpuModel::M68060, Bus::FpuModel::Internal68060, Bus::MmuModel::Internal68060, false, ": 68060 ("},
+      {CpuChoice::M68060_64, Bus::CpuModel::M68060, Bus::FpuModel::Internal68060, Bus::MmuModel::Internal68060, true, ": 68060-64 ("},
+  };
+  a500::Config cfg;
+  cfg.a4000 = 2;
+  cfg.aaa = true;
+  cfg.aaa_fast_mb = 64;
+  cfg.no_work_disk = true;
+  for (const Want& w : want) {
+    cfg.mmu_override = 1;  // a choice from the full menus gives way
+    a500::choose_cpu(cfg, w.choice);
+    const auto m = std::make_unique<a500::Machine>(cfg);
+    const auto label = m->cpu_label();
+    expect(a500::cpu_choice(cfg) == w.choice && m->cpu_model() == w.cpu && m->fpu_model() == w.fpu && m->mmu_model() == w.mmu && m->cpu_mmu() &&
+               m->cpu_64bit() == w.is_64 && (m->fast64_base() != 0) == w.is_64,
+           "the chosen processor is in the Amiga");
+    expect(label.find(w.label) != std::string::npos && label.find('[') == std::string::npos, "the status bar names it");
+  }
+  cfg.cpu_override = 0;
+  expect(a500::Machine(cfg).cpu_64bit(), "without a choice it is the 68060-64");
+  cfg.cpu_override = 11;
+  expect(a500::cpu_choice(cfg) == CpuChoice::Other, "a processor without an FPU is not in the menu");
+}
+
 // The CD-ROM drive, SCSI unit 2 of the A4091.
 static void test_scsi_cdrom() {
   namespace fs = std::filesystem;
@@ -1173,6 +1213,7 @@ int main() {
   test_disk_files();
   test_damaged_disk();
   test_kickstart_without_workbench();
+  test_cpu_choices();
   test_scsi_cdrom();
   test_disk_patch();
   test_planar_mode(mac);
@@ -1186,6 +1227,13 @@ int main() {
   expect(lib60.size() > 160 && be32(lib60, 0) == 0x000003F3u, "68060.library is valid Amiga HUNK executable");
   expect(scr.size() > 96 && be32(scr, 0) == 0x000003F3u, "AAAScreenModes is valid Amiga HUNK executable");
   expect(mary.size() > 120 && be32(mary, 0) == 0x000003F3u, "AAAMaryAudio is valid Amiga HUNK executable");
+  // It may call the CPU a 68060 only after GETMEM64 (4E7C A010) has worked: exec crashes on a 68030 otherwise.
+  const std::vector<uint8_t> probe = {0x4E, 0x7C, 0xA0, 0x10}, flags = {0x00, 0x6E, 0x00, 0xFF, 0x01, 0x28};
+  const auto probed = std::search(lib60.begin(), lib60.end(), probe.begin(), probe.end());
+  expect(probed != lib60.end() && std::search(lib60.begin(), probed, flags.begin(), flags.end()) == probed &&
+             std::search(probed, lib60.end(), flags.begin(), flags.end()) != lib60.end(),
+         "68060.library looks for a 68060-64 before it says so");
+
   // Check RT_MATCHWORD ($4AFC) inside 68060.library code hunk (offset 32 header + 4 bytes moveq/rts = 36)
   expect(lib60[36] == 0x4Au && lib60[37] == 0xFCu, "68060.library contains Exec Resident RomTag ($4AFC)");
   expect(a500::write_aaa_os_patches("build/aaa_patches"), "OS patch files written");

@@ -50,5 +50,5 @@ vblank_entry:
 	.globl	assets
 	.balign	4
 assets:	.incbin	"assets.bin"
-	.asciz	"$VER: AAABoing 1.1 (1.1.2027)"
+	.asciz	"$VER: AAABoing 1.2 (1.1.2027)"
 	.section .note.GNU-stack,"",@progbits

@@ -22,6 +22,15 @@ class M68k {
   void reset();
   // Execute one instruction, or spin one time slice while STOP'd.
   void step();
+  // The same for a caller that runs many: refresh_cpu_cache first, and after a change of the
+  // processor or its MMU from outside.
+  void step_same_model();
+  // That many steps of a stopped CPU without an interrupt.
+  void wait_stopped(int steps) {
+    cycles += static_cast<uint64_t>(steps) * 4;
+    last_ipl_ = 0;
+  }
+  void refresh_cpu_cache();
 
   uint32_t d[8]{};
   uint32_t d_hi[8]{};  // 68060-64 high halves; 32-bit software never reads these
@@ -149,6 +158,30 @@ class M68k {
   void copy_64(int dn, int reg);
   void set_nz_64(uint64_t v);
 
+  // The MMU for addresses above 4 GB (src/cpu/m68k_mmu64.cpp). Below, the 68060's own one works.
+  struct Mmu64 {
+    struct Entry {
+      uint64_t tag = 0;
+      uint64_t physical = 0;
+      bool valid = false;
+      bool writable = false;
+    };
+    uint64_t tc = 0, urp = 0, srp = 0, tt[2]{}, mmusr = 0, fault_address = 0;
+    Entry atc[64]{};
+  };
+  Mmu64 mmu64_;
+  bool mmu64_on() const { return (mmu64_.tc & 0x8000) != 0; }
+  void exec_mmu64(uint16_t ext);
+  void mmu64_flush();
+  [[noreturn]] void fault_64(uint64_t addr, bool write, uint64_t status);
+  uint64_t walk_64(uint64_t addr, bool write, bool sup, bool mark);
+  uint64_t translate_64(uint64_t addr, bool write, bool sup);
+  uint64_t load_translated_64(uint64_t addr, uint32_t size);
+  void store_translated_64(uint64_t addr, uint32_t size, uint64_t value);
+  bool physical_ram_64(uint64_t addr, uint32_t size) const;
+  uint64_t physical_load_64(uint64_t addr, uint32_t size);
+  void physical_store_64(uint64_t addr, uint32_t size, uint64_t value);
+
   // What a 32-bit operating system does not know of and cannot save: the upper halves of
   // D0-D7 and the progress of a COPY64. Every exception saves it for the interrupted code,
   // which is recognised by its stack, and RTE brings it back.
@@ -241,7 +274,7 @@ class M68k {
 
   void set_supervisor(bool on);
   void group2(int vector, uint32_t stacked_pc, int format = 0, uint32_t fault_addr = 0);
-  void address_error(uint32_t addr, bool is_read);
+  void address_error(uint32_t addr, bool is_read, bool instr = false);
   void bus_error(uint32_t addr, bool write, bool instr);
   void illegal(uint32_t stacked_pc);
   void privilege();
@@ -317,7 +350,6 @@ class M68k {
   void exec_mmu(uint16_t op);
   void exec_ammx(uint16_t op);
   bool mmu_active() const;
-  void refresh_cpu_cache();
   uint32_t mmu_translate(uint32_t addr, bool write, bool instr);
   void mmu_flush_atc();
   void mmu_flush_addr(uint32_t addr);
@@ -327,6 +359,8 @@ class M68k {
   void mul_div(uint16_t op, bool is_div, bool is_signed);
   void addsub_group(uint16_t op, bool is_sub);
   void bcd_add(uint8_t dst, uint8_t src, int x, uint8_t& res, bool& carry);
+  void compare(uint32_t dst, uint32_t src, int size);
+  void bcd_overflow(unsigned bits);
   void bcd_sub(uint8_t dst, uint8_t src, int x, uint8_t& res, bool& carry);
 
   // Hot-path cached CPU/MMU flags refreshed at instruction start & MMU changes

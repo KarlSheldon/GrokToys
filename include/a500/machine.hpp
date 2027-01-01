@@ -262,7 +262,7 @@ struct Config {
   // Optional explicit CPU / FPU / MMU architecture overrides (0 = Auto from model/expansion):
   // cpu_override: 0=Auto, 1=68000, 2=68EC000, 3=68010, 4=68EC020, 5=68020, 6=68EC030, 7=68030,
   //               8=68EC040, 9=68LC040, 10=68040, 11=68EC060, 12=68LC060, 13=68060, 14=68080 (Viper)
-  int cpu_override = 0;
+  int cpu_override = 0;  // 13 with cpu64 is the 68060-64
   // fpu_override: 0=Auto, 1=None, 2=68881, 3=68882, 4=Internal (68040/68060/68080)
   int fpu_override = 0;
   // mmu_override: 0=Auto, 1=None, 2=68451, 3=68851 (68551), 4=68461, 5=Internal (68030/68040/68060/68080)
@@ -338,6 +338,13 @@ struct Config {
   int buster_model = 0;
 };
 
+// The processors of the CPU menu, each with its MMU and FPU.
+enum class CpuChoice { M68030_68881, M68030_68882, M68040, M68060, M68060_64, Other };
+constexpr int kCpuChoices = static_cast<int>(CpuChoice::Other);
+CpuChoice cpu_choice(const Config& cfg);  // Other: a combination that the menu does not have
+void choose_cpu(Config& cfg, CpuChoice choice);
+const char* cpu_choice_name(CpuChoice choice);
+
 // Amiga 500 OCS, PAL. 512 KB chip RAM, optional trapdoor slow RAM, and an
 // emulated GVP Impact A500-HD8+ on the side expansion port.
 class Machine : public Bus {
@@ -358,11 +365,25 @@ class Machine : public Bus {
   size_t z3_32_size() const;  // how much of it the 32-bit bus sees
   uint8_t* z3_ptr(uint32_t addr, size_t bytes);
   uint8_t* high_chip_ptr(uint32_t addr, size_t bytes);
+  // 32-bit Fast RAM of the A3000 and A4000, which ends at $08000000
+  uint8_t* motherboard_ram(uint32_t addr, uint32_t bytes) {
+    const size_t from_end = size_t{0x08000000u} - addr;  // huge for an address above
+    if (from_end > a3000_ram_.size() || from_end < bytes || cfg_.walker || cpu_24bit_bus()) return nullptr;
+    return a3000_ram_.data() + (a3000_ram_.size() - from_end);
+  }
   void unmap_large_ram();
   uint8_t z3_piece_[128]{};  // by 16 MB area: number of the piece of z3_ram_ there, from 1
   uint32_t z3_pieces_ = 0;
   bool high_chip_managed_ = false;
-  CpuModel cpu_model() const override {
+  CpuModel cpu_model() const override { return models_known_ ? cpu_model_now_ : find_cpu_model(); }
+  MmuModel mmu_model() const override { return models_known_ ? mmu_model_now_ : find_mmu_model(); }
+  bool cpu_24bit_bus() const override { return models_known_ ? bus_24bit_now_ : Bus::cpu_24bit_bus(); }
+  // The answers while run_cycles runs; the configuration cannot change there.
+  bool models_known_ = false;
+  bool bus_24bit_now_ = false;
+  CpuModel cpu_model_now_ = CpuModel::M68000;
+  MmuModel mmu_model_now_ = MmuModel::None;
+  CpuModel find_cpu_model() const {
     switch (cfg_.cpu_override) {
       case 1:  return CpuModel::M68000;
       case 2:  return CpuModel::M68EC000;
@@ -492,7 +513,7 @@ class Machine : public Bus {
     }
     return FpuModel::M68882;
   }
-  MmuModel mmu_model() const override {
+  MmuModel find_mmu_model() const {
     switch (cfg_.mmu_override) {
       case 1: return MmuModel::None;
       case 2: return MmuModel::M68451;

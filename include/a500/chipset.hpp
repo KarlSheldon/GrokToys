@@ -68,6 +68,7 @@ class Chipset {
   bool cia_a_irq = false;
   bool cia_b_irq = false;
   bool gvp_irq = false;
+  bool hidden = false;  // another chip has the monitor, so the picture is not needed
 
   int interrupt_level() const;
   uint32_t palette_rgb(int idx) const { return (idx >= 0 && idx < 256) ? palette_rgb_[idx] : 0; }
@@ -247,6 +248,8 @@ class Chipset {
   bool in_bpl_fetch_window() const;
   bool bpl_steals_all_slots() const;
   void render_pixels_for_clock();
+  void drop_shifted_bits(int count);
+  bool clxdat_read_ = false;  // a program wants the collisions, which come from drawing
   void end_line();
   void blit();
   uint16_t blit_minterm(uint16_t a, uint16_t b, uint16_t c) const;

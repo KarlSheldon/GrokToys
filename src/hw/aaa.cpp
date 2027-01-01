@@ -30,6 +30,8 @@ void AaaChipset::reset() {
   std::memset(aud_start_, 0, sizeof(aud_start_));
   std::memset(aud_end_, 0, sizeof(aud_end_));
   mary_div_ = 0;
+  mary_wait_ = 0;
+  mary_next_ = 1;
   mary_pcm_.clear();
   std::memset(aud_per_, 0, sizeof(aud_per_));
   std::memset(aud_vol_, 0, sizeof(aud_vol_));
@@ -121,6 +123,7 @@ void AaaChipset::write32(uint32_t off12, uint32_t value) {
     const uint32_t bank = upper_voices ? 0x4A0u : 0x700u;
     const int ch = (upper_voices ? 4 : 0) + static_cast<int>((off12 - bank) / 0x18u);
     const uint32_t sub = (off12 - bank) % 0x18u;
+    mary_catch_up();
     {
       if (sub == 0x00) aud_lc_[ch] = value;
       else if (sub == 0x04) aud_len_[ch] = static_cast<uint16_t>(value);
@@ -141,7 +144,7 @@ void AaaChipset::write32(uint32_t off12, uint32_t value) {
   }
   if (off12 == 0x490u) {
     // Mary enhanced audio patch handshake register ('MARY' = enabled, 0 = disabled)
-    mary_audio_ = (value == 0x4D415259u || (value & 1u) != 0);
+    set_mary_audio(value == 0x4D415259u || (value & 1u) != 0);
   }
   if (off12 == 0x504u || off12 == 0x3C4u || off12 == 0x3C8u) decode_mode();
 }
@@ -152,6 +155,7 @@ void AaaChipset::decode_mode() {
   planes_ = static_cast<int>(bplcon & 0x1Fu);
   if (planes_ > 16) planes_ = 16;
   display_active_ = mode_ != 0 || planes_ > 8;
+  m_.chipset().hidden = display_active_;
   const uint32_t diwstrt = lreg_[(0x3C4u - 0x200u) >> 2];
   const uint32_t diwstop = lreg_[(0x3C8u - 0x200u) >> 2];
   int w = static_cast<int>((diwstop & 0xFFF) - (diwstrt & 0xFFF));
@@ -398,8 +402,28 @@ void AaaChipset::draw_pointer() {
   }
 }
 
-void AaaChipset::color_clock() {
-  if (!mary_audio_) return;
+// Counts the colour clocks that passed without an event, and looks again at the next one.
+void AaaChipset::mary_catch_up() {
+  for (int ch = 0; ch < 8; ++ch) {
+    if (aud_ctl_[ch] & 1u) aud_cnt_[ch] -= mary_wait_;
+  }
+  mary_div_ += mary_wait_;
+  mary_wait_ = 0;
+  mary_next_ = 1;
+}
+
+// The colour clock in which a voice takes its next sample, or the output does.
+void AaaChipset::mary_event() {
+  --mary_wait_;
+  mary_catch_up();
+  mary_clock();
+  mary_next_ = 80 - mary_div_;
+  for (int ch = 0; ch < 8; ++ch) {
+    if (aud_ctl_[ch] & 1u) mary_next_ = std::min(mary_next_, std::max(aud_cnt_[ch], 1));
+  }
+}
+
+void AaaChipset::mary_clock() {
   for (int ch = 0; ch < 8; ++ch) {
     if ((aud_ctl_[ch] & 1u) == 0) continue;
     if (--aud_cnt_[ch] > 0) continue;

@@ -75,7 +75,7 @@ The third resident, `guest/aaamodes/scsi64.c`, patches the `scsi.device` of the 
 
 `DiskFile` is the disk behind an IDE drive: a file with a small write-through cache. `settle_hard_disks` removes a disk that the settings name twice. A disk image whose file is shorter than its partition table says has its full size, and the file grows when needed.
 
-`guest/disktools` has the patches for HDToolBox, Format and Info of Workbench 3.1. `patch_disk_tool` applies them only to files with the expected size and hash.
+`guest/disktools` has the patches for HDToolBox, Format, Info and CPU of Workbench 3.1. `patch_disk_tool` applies them only to files with the expected size and hash.
 
 `format_new_workbench_partitions` formats the other partitions of a Workbench disk if they have never been used. So an `.hdz` can leave out everything behind the first partition.
 

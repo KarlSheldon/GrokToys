@@ -461,7 +461,7 @@ static void draw_peaks(ULONG y, ULONG n, ULONG top, ULONG bottom, ULONG body, UL
 static UBYTE *window;
 static void *this_task;
 static ULONG size, format, scenery, quit; /* what the user wants */
-static ULONG music_off;
+static ULONG music_off, music_told; /* and what the text says about it */
 
 static void read_keys(void) {
   UBYTE *port, *msg;
@@ -497,7 +497,7 @@ static ULONG wanted(const struct Scene *s) {
 static const struct Scene *ahead_of;
 static ULONG interrupted(const struct Scene *s) {
   read_keys();
-  return quit || !(wanted(s) || wanted(ahead_of));
+  return quit || !(wanted(s) || wanted(ahead_of)) || (ahead_of && music_told != music_off);
 }
 
 /* ---- pictures ---- */
@@ -783,6 +783,8 @@ void vblank(void) {
     *line++ = sx | row;
   }
   BPLLINE = DMA(s->lines[flip]);
+
+  if (music_off && tune) music_stop();
 
   /* Ball */
   ball_x += ball_dir * 300;
@@ -1125,7 +1127,7 @@ static void describe(struct Scene *s, ULONG scenery_first, const char *lead) {
   if (!wanted(s)) return; /* compose() names what the user wants */
   compose(lead, scenery_first);
   append(append(append(message_end, "      "), s->backdrop->tribute),
-         "      SPACE: NEXT MODE   1-9: BACKDROP   S: SIZE   C: COLOURS   M: MUSIC   ESC: EXIT");
+         "      SPACE: NEXT MODE   1-9: BACKDROP   S: SIZE   C: COLOURS   M: MUSIC ON/OFF   ESC: EXIT");
   change_text(s);
 }
 
@@ -1147,7 +1149,7 @@ static void draw_ahead(const struct Scene *s) {
   }
   ahead_of = 0;
   CALL(SysBase, -300, pri, 0, 0, 0, 0, (ULONG)this_task);
-  if (!interrupted(s)) CALL(SysBase, -384, 0, 0, 0, 0, *(ULONG *)(window + 86)); /* WaitPort */
+  if (!interrupted(s) && music_told == music_off) CALL(SysBase, -384, 0, 0, 0, 0, *(ULONG *)(window + 86)); /* WaitPort */
 }
 
 static void make_ball_colours(void) {
@@ -1274,6 +1276,10 @@ void demo_main(void) {
     const char *lead = "";
     struct Picture *p;
     if (!interrupted(&scenes[n])) {
+      if (music_told != music_off) {
+        music_told = music_off;
+        describe(&scenes[n], 0, music_off ? "MUSIC OFF  -  " : "MUSIC ON  -  ");
+      }
       draw_ahead(&scenes[n]);
       continue;
     }

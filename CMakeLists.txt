@@ -5,9 +5,18 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# The processor, the chips and the bus call each other for every instruction; optimizing them
+# together makes the emulator about half as fast again.
+include(CheckIPOSupported)
+check_ipo_supported(RESULT A500_LTO OUTPUT A500_LTO_OUTPUT LANGUAGES CXX)
+if(A500_LTO)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
+
 add_library(a500core
   src/cpu/m68k.cpp
   src/cpu/m68k_ext64.cpp
+  src/cpu/m68k_mmu64.cpp
   src/hw/cia.cpp
   src/hw/chipset.cpp
   src/hw/aaa.cpp
@@ -43,6 +52,10 @@ else()
   target_compile_options(a500core PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-unused-function)
 endif()
 
+if(WIN32)
+  target_link_libraries(a500core PUBLIC ws2_32 winhttp iphlpapi winmm)
+endif()
+
 add_executable(a500cpu tests/test_cpu.cpp)
 target_link_libraries(a500cpu PRIVATE a500core)
 
@@ -52,6 +65,10 @@ if(NOT MSVC)
   target_link_libraries(ext64_tests PRIVATE a500core)
   add_test(NAME ext64 COMMAND ext64_tests)
 endif()
+add_executable(disk_tests tests/test_disk.cpp)
+target_link_libraries(disk_tests PRIVATE a500core)
+add_test(NAME disk COMMAND disk_tests)
+
 add_executable(a500sys tests/test_system.cpp)
 target_link_libraries(a500sys PRIVATE a500core)
 

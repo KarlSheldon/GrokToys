@@ -114,7 +114,9 @@ bool replace_known(FfsVolume& vol, const char* path, const std::vector<uint8_t>&
   static constexpr Known kEarlier[] = {
       {"AAABoing", 108584, 0x01153225903ABD1Full},  // one backdrop, no music
       {"AAABoing", 251488, 0x572D42F3F4756026ull},  // drew every picture again
+      {"AAABoing", 250544, 0xB6D3E88CCE3597C1ull},  // M took effect only when the ball landed
       {"Libs/68060.library", 496, 0xA32B716034464C83ull},
+      {"Libs/68060.library", 1316, 0x9F2A668A7029D94Bull},  // called a 68030 a 68060
   };
   const auto file = vol.find(path);
   if (!file || file.is_dir) return false;
@@ -180,12 +182,12 @@ void add_cdrom(FfsVolume& vol, AaaDiskReport& report) {
   report.message += "; CD-ROM drive CD0: added";
 }
 
-// Repairs for disks above 4 GB in Workbench's own disk programs, on disks that were set up before
-// too. Only files that are exactly what Commodore shipped are changed.
+// Repairs for disks above 4 GB in Workbench's own disk programs, and the name of the 68060 in
+// C:CPU, on disks that were set up before too. Only files that are exactly what Commodore shipped are changed.
 void update_disk_tools(FfsVolume& vol, AaaDiskReport& report) {
   if (!vol.bitmap_valid()) return;
   std::string names;
-  for (const char* path : {"Tools/HDToolBox", "System/Format", "C/Info"}) {
+  for (const char* path : {"Tools/HDToolBox", "System/Format", "C/Info", "C/CPU"}) {
     const auto file = vol.find(path);
     if (!file || file.is_dir) continue;
     const auto patched = patch_disk_tool(vol.read(file));
@@ -196,7 +198,7 @@ void update_disk_tools(FfsVolume& vol, AaaDiskReport& report) {
   if (names.empty()) return;
   vol.commit();
   report.applied = true;
-  report.message += "; " + names + " patched for large disks";
+  report.message += "; " + names + " patched";
 }
 
 }  // namespace
