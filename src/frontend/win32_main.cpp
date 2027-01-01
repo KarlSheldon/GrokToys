@@ -1525,6 +1525,8 @@ void write_cfg_to_stream(std::ostream& o, int model_id) {
   o << "a3000_accel_ram_mb=" << g_cfg.a3000_accel_ram_mb << "\n";
   o << "a4000=" << g_cfg.a4000 << "\n";
   o << "a4000_ram_mb=" << g_cfg.a4000_ram_mb << "\n";
+  o << "aaa=" << (g_cfg.aaa ? 1 : 0) << "\n";
+  o << "cpu64=" << (g_cfg.cpu64 ? 1 : 0) << "\n";
   o << "aaa_modes_patch=" << (g_cfg.aaa_modes_patch ? 1 : 0) << "\n";
   o << "a4000_accel=" << g_cfg.a4000_accel << "\n";
   o << "a4000_accel_mhz=" << g_cfg.a4000_accel_mhz << "\n";
@@ -1739,6 +1741,8 @@ void read_cfg_from_stream(std::istream& in) {
     else if (k == "a3000_accel_ram_mb") g_cfg.a3000_accel_ram_mb = std::stoi(v);
     else if (k == "a4000") g_cfg.a4000 = std::stoi(v);
     else if (k == "a4000_ram_mb") g_cfg.a4000_ram_mb = std::stoi(v);
+    else if (k == "aaa") g_cfg.aaa = std::stoi(v) != 0;
+    else if (k == "cpu64") g_cfg.cpu64 = std::stoi(v) != 0;
     else if (k == "aaa_modes_patch") g_cfg.aaa_modes_patch = std::stoi(v) != 0;
     else if (k == "a4000_accel") g_cfg.a4000_accel = std::stoi(v);
     else if (k == "a4000_accel_mhz") g_cfg.a4000_accel_mhz = std::stoi(v);
@@ -1939,6 +1943,8 @@ bool load_snapshot_from_file(const std::string& path) {
   std::ifstream in(widen(path));
   if (!in) return false;
   g_cfg = a500::Config{};
+  g_cfg.aaa = true;  // snapshots saved before these keys existed do not name them
+  g_cfg.cpu64 = true;
   g_cfg.a1000 = false;
   g_cfg.a500_plus = false;
   g_cfg.a600 = false;
