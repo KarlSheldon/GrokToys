@@ -77,22 +77,29 @@ python3 "$OUT/inc.py" ../../src/host/aaa_boing_demo.inc boing kAaaBoing="$OUT/AA
 cd ../paint
 PAINT="-m68020-60 -O2 -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -nostdlib -fno-strict-aliasing
   -Wall -Wextra -Wno-array-bounds -fno-tree-loop-distribute-patterns"
-OBJ="$OUT/p_start.o"
 $CC -m68060 -c start.S -o "$OUT/p_start.o"
-for f in core shape brush anim iff pics encode ui req app sys_amiga; do
+for f in core shape brush anim iff pics encode reel ui req app play sys_amiga; do
   $CC $PAINT -c $f.c -o "$OUT/p_$f.o"
-  OBJ="$OBJ $OUT/p_$f.o"
 done
-m68k-linux-gnu-ld -q -Ttext=0 -e _start --no-warn-rwx-segments $OBJ \
-  "$($CC -m68020-60 -print-libgcc-file-name)" -o "$OUT/paint.elf"
-python3 ../boing/elf2hunk.py "$OUT/paint.elf" "$OUT/NyxPaint"
+link() { # NAME OBJECTS
+  name=$1; shift
+  OBJ="$OUT/p_start.o"
+  for f in "$@"; do OBJ="$OBJ $OUT/p_$f.o"; done
+  m68k-linux-gnu-ld -q -Ttext=0 -e _start --no-warn-rwx-segments $OBJ \
+    "$($CC -m68020-60 -print-libgcc-file-name)" -o "$OUT/$name.elf"
+  python3 ../boing/elf2hunk.py "$OUT/$name.elf" "$OUT/$name"
+}
+link NyxPaint core shape brush anim iff pics encode reel ui req app sys_amiga
+link NyxPlay core shape brush anim iff pics encode reel ui play sys_amiga
 python3 icon.py "$OUT/NyxPaint.info"
-python3 "$OUT/inc.py" ../../src/host/nyx_paint.inc paint kNyxPaint="$OUT/NyxPaint" kNyxPaintIcon="$OUT/NyxPaint.info"
+python3 icon.py "$OUT/NyxPlay.info" play
+python3 "$OUT/inc.py" ../../src/host/nyx_paint.inc paint kNyxPaint="$OUT/NyxPaint" kNyxPaintIcon="$OUT/NyxPaint.info" \
+  kNyxPlay="$OUT/NyxPlay" kNyxPlayIcon="$OUT/NyxPlay.info"
 
-# The handler of the volume PC:, the folder that the PC shares
+# The handler of the volume PC:, the folder that the PC shares. For every Amiga, so for the 68000
 cd ../pcshare
-$CC -m68020 -Os -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -nostdlib -Wall -Wextra -Wno-array-bounds -fno-tree-loop-distribute-patterns -c handler.c -o "$OUT/h.o"
-$CC -m68020 -c start.S -o "$OUT/hs.o"
+$CC -m68000 -Os -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -nostdlib -Wall -Wextra -Wno-array-bounds -fno-tree-loop-distribute-patterns -c handler.c -o "$OUT/h.o"
+$CC -m68000 -c start.S -o "$OUT/hs.o"
 m68k-linux-gnu-ld -q -Ttext=0 -e _start --no-warn-rwx-segments "$OUT/hs.o" "$OUT/h.o" -o "$OUT/handler.elf"
 python3 ../boing/elf2hunk.py "$OUT/handler.elf" "$OUT/pc-handler"
 python3 "$OUT/inc.py" ../../src/host/pc_handler.inc pcshare kPcHandler="$OUT/pc-handler"

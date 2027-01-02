@@ -322,6 +322,20 @@ void sys_pointer(int which) {
 
 /* ---- the display ---- */
 
+/* Display memory for the chipset's own modes. The chip memory above the first 2 MB is not behind the
+   slow bus of the old chips, so it is taken first. FreeMem does for both. */
+static u8 *chip_mem(u32 bytes) {
+  const u8 *h;
+  u32 p = 0;
+  CALL(SysBase, -132); /* Forbid */
+  for (h = (const u8 *)L(SysBase, 322); L(h, 0) && !p; h = (const u8 *)L(h, 0)) /* MemList */
+    if ((W(h, 14) & 2) && L(h, 20) >= 0x200000) p = CALL(SysBase, -186, bytes, 0, 0, 0, U(h)); /* Allocate */
+  CALL(SysBase, -138); /* Permit */
+  if (!p) p = CALL(SysBase, -198, bytes, 2); /* AllocMem */
+  if (p) fill32((px *)p, (int)(bytes / 4), 0);
+  return (u8 *)p;
+}
+
 int sys_open(const struct Mode *m, int w, int h, int depth) {
   const int own = KIND_IS_NATIVE(m->kind), wide = (w + 63) & ~63;
   int i, planes;
@@ -356,7 +370,7 @@ int sys_open(const struct Mode *m, int w, int h, int depth) {
     D.stride = (u32)(m->kind == K_CHUNKY || m->kind == K_RGB24 ? w : m->kind == K_RGB16 ? w * 2 : m->kind == K_PACK ? w / 4 * 6 : wide / 8);
     plane_bytes = (D.stride * (u32)h + 15) & ~15u;
     for (i = 0; i < planes; ++i)
-      if (!(D.plane[i] = (u8 *)CALL(SysBase, -198, plane_bytes, 0x10002))) return 0;
+      if (!(D.plane[i] = chip_mem(plane_bytes))) return 0;
     pointers_nyx();
     front = 0;
     native = 0x5800 | mode[m->kind] << 8 | (m->kind == K_HAM10 ? 10 : m->kind == K_CHUNKY ? 8 : 0); /* sprites, stride, CLUT */
@@ -403,6 +417,7 @@ void sys_close(void) {
 static u8 *back[10], *back_map, *buffer[2];
 static int buffer_now;
 
+int sys_slow(void) { return U(D.plane[0]) < 0x200000; }
 u8 **sys_back(void) { return back[0] ? back : 0; }
 
 static void copy_planes(u8 *const *to, u8 *const *from) {
@@ -434,12 +449,12 @@ int sys_double(int on) {
     buffer_now = 0;
     if (native) {
       for (i = 0; i < 10 && D.plane[i]; ++i)
-        if (!(back[i] = (u8 *)CALL(SysBase, -198, plane_bytes, 2))) break;
+        if (!(back[i] = chip_mem(plane_bytes))) break;
       if (i == 10 || !D.plane[i]) return 1;
     } else {
       back_map = (u8 *)CALL(gfx, -918, (u32)((D.w + 63) & ~63), (u32)D.h, (u32)D.depth, 3, 0); /* AllocBitMap */
       if (back_map && W(back_map, 0) == D.stride) {
-        buffer[0] = (u8 *)CALL(intuition, -768, 1, 0, 0, 0, U(screen), 0); /* AllocScreenBuffer: the one it has */
+        buffer[0] = (u8 *)CALL(intuition, -768, 0, 0, 0, 0, U(screen), U(bitmap)); /* AllocScreenBuffer: the one it has. The screen has a bitmap of ours, so there is no flag for it */
         buffer[1] = (u8 *)CALL(intuition, -768, 0, 0, 0, 0, U(screen), U(back_map));
         if (buffer[0] && buffer[1]) {
           for (i = 0; i < D.depth; ++i) back[i] = (u8 *)L(back_map, 8 + i * 4);
@@ -782,7 +797,7 @@ static void letters_make(void) { /* from the system's own font */
 /* ---- beginning and end ---- */
 
 static void tell(const char *s) { /* from Workbench and the Shell, without a display of our own */
-  const u32 easy[5] = {20, 0, U("NyxPaint"), U(s), U("OK")};
+  const u32 easy[5] = {20, 0, U(program), U(s), U("OK")};
   CALL(intuition, -588, 0, 0, 0, 0, 0, U(easy), 0, 0); /* EasyRequestArgs */
 }
 static void *library(const char *name, int v) { return (void *)CALL(SysBase, -552, (u32)v, 0, 0, 0, 0, U(name)); }
@@ -791,8 +806,10 @@ static void *library(const char *name, int v) { return (void *)CALL(SysBase, -55
 void test_main(const char *args);
 #endif
 
+char arg_files[16][256], arg_rest[256];
+int narg_files;
+
 void paint_main(u8 *wb) {
-  static char file[256];
   u32 was_window;
   int bit = -1;
   task = (u8 *)CALL(SysBase, -294);
@@ -806,12 +823,12 @@ void paint_main(u8 *wb) {
     void *old = library("intuition.library", 36);
     if (old) {
       intuition = old;
-      tell("NyxPaint needs Kickstart 3.0 or newer.");
+      tell("Kickstart 3.0 or newer is needed.");
     }
     goto out;
   }
   if (!(W(SysBase, 296) & 0x0070) || !(W(SysBase, 296) & 2)) { /* AttnFlags */
-    tell("NyxPaint needs a 68020 or better with an FPU.");
+    tell("A 68020 or better with an FPU is needed.");
     goto out;
   }
   if (lib68060) {
@@ -820,13 +837,16 @@ void paint_main(u8 *wb) {
     probe[3] = U(&probe[0]);
     has64 = CALL(lib68060, -48, 1, 0, 0, 0, U(probe)) != 0;
   }
-  if (wb) { /* a picture with this program as its tool, or one clicked with Shift held */
-    if (L(wb, 28) > 1) {
-      const u32 arg = L(wb, 36) + 8;
-      if (CALL(dos, -402, 0, L(arg, 0), U(file), 200)) { /* NameFromLock */
+  if (wb) { /* pictures with this program as their tool, or ones clicked with Shift held */
+    int i;
+    for (i = 1; i < (int)L(wb, 28) && narg_files < COUNT(arg_files); ++i) {
+      const u32 arg = L(wb, 36) + (u32)i * 8;
+      char *const file = arg_files[narg_files];
+      if (CALL(dos, -402, 0, L(arg, 0), U(file), 140)) { /* NameFromLock */
         char *e = file + str_len(file);
         if (e > file && e[-1] != ':' && e[-1] != '/') e = str_add(e, "/");
         str_add(e, (const char *)L(arg, 4));
+        ++narg_files;
       }
     }
   } else {
@@ -835,26 +855,29 @@ void paint_main(u8 *wb) {
     int n = 0;
     while (a && *a == ' ') ++a;
     if (a && *a == '"') stop = *a++;
-    while (a && *a && *a != '\n' && *a != stop && n < 250) file[n++] = *a++;
+    while (a && *a && *a != '\n' && *a != stop && n < 250) arg_files[0][n++] = *a++;
+    narg_files = n > 0;
+    if (a && *a == stop) ++a;
+    for (n = 0; a && *a && *a != '\n' && n < 250;) arg_rest[n++] = *a++;
   }
   bit = (int)CALL(SysBase, -330, (u32)-1); /* AllocSignal */
   if (bit < 0 || !pointers_make()) {
-    tell("There is no memory for NyxPaint.");
+    tell("There is not enough Chip memory.");
     goto out;
   }
   sig = 1u << bit;
   letters_make();
   B(server, 8) = 2;       /* NT_INTERRUPT */
   B(server, 9) = (u8)-20; /* after the one that shows the Nyx screens of the system */
-  L(server, 10) = U("NyxPaint");
+  L(server, 10) = U(program);
   L(server, 18) = U(vblank_entry);
   was_window = L(task, 184);
   L(task, 184) = 0xFFFFFFFF; /* no requesters of DOS: they could not be seen on every display */
   CALL(SysBase, -168, 5, 0, 0, 0, 0, U(server)); /* AddIntServer(INTB_VERTB) */
 #ifdef TEST
-  test_main(file);
+  test_main(arg_files[0]);
 #else
-  app_run(file);
+  app_run(arg_files[0]);
 #endif
   if (app_trouble) tell(app_trouble);
   CALL(SysBase, -174, 5, 0, 0, 0, 0, U(server)); /* RemIntServer */

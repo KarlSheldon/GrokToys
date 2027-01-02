@@ -108,10 +108,22 @@ int64_t unix_time(fs::file_time_type t) {
 
 }  // namespace
 
-void PcShare::configure(const std::string& folder, Span span) {
+PcShare::Window::Window(const PcShare& share, uint32_t addr, size_t bytes, bool write)
+    : share_(share), addr_(addr), write_(write), p_(share.span_(addr, bytes)) {
+  constexpr size_t kMost = 16u << 20;  // no card has more
+  if (p_ || !share.copy_ || bytes == 0 || bytes > kMost) return;
+  copy_.resize(bytes);
+  if (share.copy_(addr, copy_.data(), bytes, false)) p_ = copy_.data();
+}
+PcShare::Window::~Window() {
+  if (p_ && write_ && !copy_.empty()) share_.copy_(addr_, copy_.data(), copy_.size(), true);
+}
+
+void PcShare::configure(const std::string& folder, Span span, Copy copy) {
   reset();
   root_.clear();
   span_ = std::move(span);
+  copy_ = std::move(copy);
   std::error_code ec;
   if (folder.empty()) return;
 #ifdef __cpp_char8_t
@@ -130,16 +142,19 @@ void PcShare::reset() {
 }
 
 uint32_t PcShare::long_at(uint32_t addr) const {
-  const uint8_t* p = span_(addr, 4);
+  const Window w(*this, addr, 4, false);
+  const uint8_t* p = w.get();
   return p ? static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 8 | p[3] : 0;
 }
 void PcShare::put_long(uint32_t addr, uint32_t v) const {
-  if (uint8_t* p = span_(addr, 4)) p[0] = static_cast<uint8_t>(v >> 24), p[1] = static_cast<uint8_t>(v >> 16), p[2] = static_cast<uint8_t>(v >> 8), p[3] = static_cast<uint8_t>(v);
+  const Window w(*this, addr, 4, true);
+  if (uint8_t* p = w.get()) p[0] = static_cast<uint8_t>(v >> 24), p[1] = static_cast<uint8_t>(v >> 16), p[2] = static_cast<uint8_t>(v >> 8), p[3] = static_cast<uint8_t>(v);
 }
 std::string PcShare::name_at(uint32_t bptr) const {
-  const uint8_t* n = span_(bptr << 2, 1);
-  const uint8_t* p = n && *n ? span_((bptr << 2) + 1, *n) : nullptr;
-  return p ? std::string(reinterpret_cast<const char*>(p), *n) : std::string();
+  const Window length(*this, bptr << 2, 1, false);
+  if (!length.get() || !*length.get()) return {};
+  const Window text(*this, (bptr << 2) + 1, *length.get(), false);
+  return text.get() ? std::string(reinterpret_cast<const char*>(text.get()), *length.get()) : std::string();
 }
 
 PcShare::Entry* PcShare::of_file(uint32_t id) {
@@ -236,8 +251,6 @@ PcShare::Result PcShare::open(uint32_t type, uint32_t handle, uint32_t lock, con
 }
 
 PcShare::Result PcShare::describe(const fs::path& p, uint32_t fib, uint32_t key) const {
-  uint8_t* b = span_(fib << 2, 260);
-  if (!b) return {0, kNoMemory};
   std::error_code ec;
   const bool dir = fs::is_directory(p, ec);
   if (!dir && !fs::exists(p, ec)) return {0, kNotFound};
@@ -248,12 +261,17 @@ PcShare::Result PcShare::describe(const fs::path& p, uint32_t fib, uint32_t key)
   t = std::max<int64_t>(t + zone(t) - kEpoch, 0);
   const auto perms = fs::status(p, ec).permissions();
   const std::string name = p == root_ ? "PC" : amiga_name(p);
-  std::memset(b, 0, 224);
   const uint32_t at = fib << 2;
+  {
+    const Window w(*this, at, 260, true);
+    uint8_t* b = w.get();
+    if (!b) return {0, kNoMemory};
+    std::memset(b, 0, 224);
+    b[8] = static_cast<uint8_t>(name.size());
+    std::memcpy(b + 9, name.data(), name.size());
+  }
   put_long(at, key);
   put_long(at + 4, dir ? (p == root_ ? 1 : 2) : static_cast<uint32_t>(-3));
-  b[8] = static_cast<uint8_t>(name.size());
-  std::memcpy(b + 9, name.data(), name.size());
   put_long(at + 116, !ec && (perms & fs::perms::owner_write) == fs::perms::none ? 5 : 0);  // cannot be written or deleted
   put_long(at + 120, long_at(at + 4));
   put_long(at + 124, bytes);
@@ -275,7 +293,7 @@ PcShare::Result PcShare::next(Entry& e, uint32_t fib) {
 
 PcShare::Result PcShare::info(uint32_t bptr) const {
   const uint32_t at = bptr << 2;
-  if (!span_(at, 36)) return {0, kNoMemory};
+  if (!Window(*this, at, 36, false).get()) return {0, kNoMemory};
   std::error_code ec;
   const auto space = fs::space(root_, ec);
   uintmax_t all = ec ? 0 : space.capacity, free = ec ? 0 : space.available;
@@ -416,7 +434,9 @@ PcShare::Result PcShare::act(uint32_t packet) {
       const uint32_t n = arg(3);
       if (!e) return {kTrue, kBadLock};
       if (!n) return {0, 0};
-      uint8_t* m = n < 0x80000000u ? span_(arg(2), n) : nullptr;
+      if (n >= 0x80000000u) return {kTrue, kNoMemory};
+      Window w(*this, arg(2), n, type == 'R');
+      uint8_t* m = w.get();
       if (!m) return {kTrue, kNoMemory};
       if (type == 'W' && !e->writable) return {kTrue, kProtected};
       if (!seek(e->file.get(), e->pos)) return {kTrue, kSeek};
@@ -450,7 +470,7 @@ PcShare::Result PcShare::act(uint32_t packet) {
 }
 
 void PcShare::call(uint32_t control) {
-  if (!on() || !span_ || !span_(control, 20)) return;
+  if (!on() || !span_ || !Window(*this, control, 20, false).get()) return;
   const uint32_t packet = long_at(control);
   if (!packet) {  // the handler has just started
     reset();

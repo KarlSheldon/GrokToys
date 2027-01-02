@@ -444,10 +444,10 @@ int range_steps(int r, u32 *rgb, u8 *idx, u8 *fade) {
   return n;
 }
 
-void cycle_colours(u32 *out, u32 t60) {
+void cycle_ranges(u32 *out, const u32 *pal, const struct Range *ranges, u32 t60) {
   int r, i;
   for (r = 0; r < NRANGES; ++r) {
-    const struct Range *g = &C.range[r];
+    const struct Range *g = &ranges[r];
     u8 at[BEADS];
     int n = 0, shift;
     if (!g->active || !g->rate) continue;
@@ -456,9 +456,10 @@ void cycle_colours(u32 *out, u32 t60) {
     if (n < 2) continue;
     shift = (int)((u32)(ABS(g->rate) * 273) * (t60 & 0xFFFF) / 16384u % (u32)n); /* 60 is one step for every frame */
     if (g->rate < 0) shift = (n - shift) % n;
-    for (i = 0; i < n; ++i) out[at[(i + shift) % n]] = C.rgb[at[i]];
+    for (i = 0; i < n; ++i) out[at[(i + shift) % n]] = pal[at[i]];
   }
 }
+void cycle_colours(u32 *out, u32 t60) { cycle_ranges(out, C.rgb, C.range, t60); }
 
 /* ---- filling the mask ---- */
 

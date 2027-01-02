@@ -445,7 +445,7 @@ int ui_run(struct Panel *p) {
 int ui_ask(const char *t, const char *ok, const char *cancel) {
   static char line[12][64];
   struct Gad g[14];
-  struct Panel p = {"NyxPaint", 0, 0, g, 0, 0, 0, 0, 0, 0, 0};
+  struct Panel p = {program, 0, 0, g, 0, 0, 0, 0, 0, 0, 0};
   int n = 0, k = 0, wide = 20;
   while (*t && n < 12) {
     for (k = 0; *t && *t != '\n' && k < 63; ++k) line[n][k] = *t++;

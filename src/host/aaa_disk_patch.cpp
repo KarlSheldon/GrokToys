@@ -16,6 +16,7 @@ namespace {
 constexpr const char* kMarker = "S/AAA-FirstLaunch";
 constexpr const char* kDemoMarker = "S/AAA-BoingDemo";
 constexpr const char* kPaintMarker = "S/AAA-NyxPaint";
+constexpr const char* kPlayMarker = "S/AAA-NyxPlay";
 constexpr const char* kPcMarker = "S/AAA-PCShare";
 constexpr const char* kCdMarker = "S/AAA-CDROM";
 
@@ -127,6 +128,8 @@ bool replace_known(FfsVolume& vol, const char* path, const std::vector<uint8_t>&
       {"AAABoing", 250544, 0xB6D3E88CCE3597C1ull},  // M took effect only when the ball landed
       {"Libs/68060.library", 496, 0xA32B716034464C83ull},
       {"NyxPaint", 248460, 0x5B66A05CF32DB005ull},  // without PNG and JPEG
+      {"NyxPaint", 299476, 0xC363B854FAE7CFA2ull},  // without NyxAnim and PDF
+      {"L/pc-handler", 1012, 0x3243341322FEA7C7ull},  // needed a 68020
       {"Libs/68060.library", 1316, 0x9F2A668A7029D94Bull},  // called a 68030 a 68060
   };
   const auto file = vol.find(path);
@@ -200,6 +203,12 @@ void add_cdrom(FfsVolume& vol, AaaDiskReport& report) {
 
 // The PC's folder as PC:, once, also on disks that an earlier version set up.
 void add_pc_share(FfsVolume& vol, AaaDiskReport& report) {
+  if (vol.bitmap_valid() && replace_known(vol, "L/pc-handler", pc_share_handler())) {
+    vol.commit();
+    report.added.push_back("L/pc-handler");
+    report.applied = true;
+    report.message += "; L:pc-handler updated";
+  }
   if (!vol.bitmap_valid() || vol.find(kPcMarker) || !vol.find("Devs/DOSDrivers") || !vol.find("L") || vol.find("Devs/DOSDrivers/PC")) return;
   const auto now = amiga_now();
   if (!vol.add_file("L/pc-handler", pc_share_handler(), 0, now)) return;
@@ -286,8 +295,9 @@ AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path) {
     try {
       FfsVolume vol(hdf_path, i);
       add_program(vol, report, kPaintMarker, "NyxPaint", "paint program", nyx_paint(), nyx_paint_icon());
+      add_program(vol, report, kPlayMarker, "NyxPlay", "player", nyx_play(), nyx_play_icon());
     } catch (const std::exception& e) {
-      report.message += std::string("; NyxPaint not added: ") + e.what();
+      report.message += std::string("; NyxPaint or NyxPlay not added: ") + e.what();
     }
     try {
       FfsVolume vol(hdf_path, i);
@@ -298,6 +308,24 @@ AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path) {
     return report;
   }
   report.message = "no Workbench partition found";
+  return report;
+}
+
+AaaDiskReport add_pc_share_to_disk(const std::string& hdf_path) {
+  AaaDiskReport report;
+  const int partitions = FfsVolume::partition_count(hdf_path);
+  for (int i = 0; i < partitions; ++i) {
+    try {
+      FfsVolume vol(hdf_path, i);
+      if (!vol.find("S/Startup-Sequence")) continue;
+      report.workbench = true;
+      add_pc_share(vol, report);
+      if (report.message.starts_with("; ")) report.message.erase(0, 2);
+      break;
+    } catch (const std::exception& e) {
+      if (report.workbench) report.message = std::string("shared folder not added: ") + e.what();
+    }
+  }
   return report;
 }
 

@@ -175,6 +175,132 @@ fill32:	move.l	4(%sp),%a0
 	.word	0x4E7C, (0<<12)+(5<<9)+(5<<3)+1, \at
 	.endm
 
+| void xor_longs(u32 *to, const u32 *from, int n): n > 0
+	.globl	xor_longs
+xor_longs:
+	move.l	4(%sp),%a0
+	move.l	8(%sp),%a1
+	move.l	12(%sp),%d0
+	subq.l	#8,%d0
+	bmi.s	2f
+	movem.l	%d2-%d5,-(%sp)
+1:	movem.l	(%a1)+,%d1-%d5
+	eor.l	%d1,(%a0)+
+	eor.l	%d2,(%a0)+
+	eor.l	%d3,(%a0)+
+	eor.l	%d4,(%a0)+
+	eor.l	%d5,(%a0)+
+	movem.l	(%a1)+,%d1-%d3
+	eor.l	%d1,(%a0)+
+	eor.l	%d2,(%a0)+
+	eor.l	%d3,(%a0)+
+	subq.l	#8,%d0
+	bpl.s	1b
+	movem.l	(%sp)+,%d2-%d5
+2:	addq.l	#7,%d0
+	bmi.s	4f
+3:	move.l	(%a1)+,%d1
+	eor.l	%d1,(%a0)+
+	dbra	%d0,3b
+4:	rts
+
+| void join24(u32 *to, const u8 *red, const u8 *green, const u8 *blue, int n): 0 < n <= 65536
+	.globl	join24
+join24:
+	movem.l	%a2-%a3,-(%sp)
+	movem.l	12(%sp),%a0-%a3
+	move.l	28(%sp),%d0
+	subq.l	#1,%d0
+	moveq	#0,%d1
+	move.l	%d2,-(%sp)
+1:	clr.w	%d1
+	move.b	(%a1)+,%d1
+	swap	%d1
+	move.b	(%a2)+,%d2
+	lsl.w	#8,%d2
+	move.b	(%a3)+,%d2
+	move.w	%d2,%d1
+	move.l	%d1,(%a0)+
+	dbra	%d0,1b
+	move.l	(%sp)+,%d2
+	movem.l	(%sp)+,%a2-%a3
+	rts
+
+| int same_longs(const u32 *a, const u32 *b, int n): how many are the same; 0 < n < 32768
+	.globl	same_longs
+same_longs:
+	move.l	4(%sp),%a0
+	move.l	8(%sp),%a1
+	move.l	12(%sp),%d0
+	subq.l	#1,%d0
+	move.l	%d0,%d1
+1:	cmpm.l	(%a0)+,(%a1)+
+	dbne	%d1,1b
+	sub.w	%d1,%d0
+	rts
+
+| const u32 *xor_runs(u32 *to, const u32 *d, int n): n > 0 runs of a NyxAnim, see reel.h
+	.globl	xor_runs
+xor_runs:
+	move.l	4(%sp),%a0
+	move.l	8(%sp),%a1
+	move.l	12(%sp),%d0
+	movem.l	%d2-%d7,-(%sp)
+1:	moveq	#0,%d1
+	move.w	(%a1)+,%d1
+	lea	(%a0,%d1.l*4),%a0
+	move.w	(%a1)+,%d1
+	bmi.s	6f
+	subq.w	#6,%d1
+	bmi.s	3f
+2:	movem.l	(%a1)+,%d2-%d7
+	eor.l	%d2,(%a0)+
+	eor.l	%d3,(%a0)+
+	eor.l	%d4,(%a0)+
+	eor.l	%d5,(%a0)+
+	eor.l	%d6,(%a0)+
+	eor.l	%d7,(%a0)+
+	subq.w	#6,%d1
+	bpl.s	2b
+3:	addq.w	#5,%d1
+	bmi.s	5f
+4:	move.l	(%a1)+,%d2
+	eor.l	%d2,(%a0)+
+	dbra	%d1,4b
+5:	subq.l	#1,%d0
+	bne.s	1b
+	movem.l	(%sp)+,%d2-%d7
+	move.l	%a1,%a0			| where the compiler looks for a pointer
+	rts
+6:	and.w	#0x7FFF,%d1
+	subq.w	#1,%d1
+	move.l	(%a1)+,%d2
+7:	eor.l	%d2,(%a0)+
+	dbra	%d1,7b
+	bra.s	5b
+
+| void put_longs(u32 *to, const u32 *from, int n): n > 0. Many registers in one write: that is
+| half of the time of eor.l in display memory, which is read and written through the slow bus.
+	.globl	put_longs
+put_longs:
+	move.l	4(%sp),%a0
+	move.l	8(%sp),%a1
+	move.l	12(%sp),%d0
+	sub.l	#12,%d0
+	bmi.s	2f
+	movem.l	%d2-%d7/%a2-%a6,-(%sp)
+1:	movem.l	(%a1)+,%d1-%d7/%a2-%a6
+	movem.l	%d1-%d7/%a2-%a6,(%a0)
+	lea	48(%a0),%a0
+	sub.l	#12,%d0
+	bpl.s	1b
+	movem.l	(%sp)+,%d2-%d7/%a2-%a6
+2:	add.l	#11,%d0
+	bmi.s	4f
+3:	move.l	(%a1)+,(%a0)+
+	dbra	%d0,3b
+4:	rts
+
 	.globl	c2p64
 c2p64:	movem.l	%d2-%d7/%a2-%a6,-(%sp)
 	lea	-32(%sp),%sp

@@ -743,7 +743,7 @@ void req_medium(void) {
   media_wet = kinds[kind].wet;
 }
 
-int play_rate = 25, play_from = 1, play_to;
+int play_from = 1, play_to;
 void req_anim(void) {
   int a = play_from, b = MIN(play_to ? play_to : nframes, nframes), r = play_rate;
   struct Gad g[] = {NUMBER(30, 4, 12, "From frame", &a, 1, nframes), NUMBER(30, 18, 12, "To frame", &b, 1, nframes),
@@ -753,6 +753,50 @@ void req_anim(void) {
   play_from = MIN(a, b);
   play_to = MAX(a, b) == nframes ? 0 : MAX(a, b); /* 0: all there are */
   play_rate = r;
+}
+
+int req_span(const char *title, int *from, int *to) {
+  int a = *from, b = *to;
+  struct Gad g[] = {NUMBER(24, 4, 12, "From frame", &a, 1, nframes), NUMBER(24, 18, 12, "To frame", &b, 1, nframes), OK_CANCEL(42, 36)};
+  struct Panel p = {title, 42, 52, g, COUNT(g), 0, 0, 0, 0, 0, 0};
+  if (ui_run(&p) != OK) return 0;
+  *from = MIN(a, b), *to = MAX(a, b);
+  return 1;
+}
+
+int req_save_anim(int *format, int *from, int *to) {
+  int f = *format, a = *from, b = *to;
+  struct Gad g[] = {TEXT(2, 4, "NyxAnim, plays smoothly:"), RADIO(4, 15, "for this screen", &f, SA_NYX), RADIO(4, 26, "in 24 bits", &f, SA_NYX24),
+                    TEXT(2, 40, "IFF ANIM, as DeluxePaint:"), RADIO(4, 51, "in the format of the page", &f, SA_ANIM), RADIO(4, 62, "HAM8", &f, SA_HAM8), RADIO(30, 62, "HAM6", &f, SA_HAM6),
+                    TEXT(2, 76, "One picture for each frame:"), RADIO(4, 87, "IFF", &f, SA_IFF), RADIO(22, 87, "PNG", &f, SA_PNG), RADIO(40, 87, "JPEG", &f, SA_JPEG),
+                    NUMBER(12, 102, 12, "From", &a, 1, nframes), NUMBER(40, 102, 12, "to", &b, 1, nframes), OK_CANCEL(64, 120)};
+  struct Panel p = {"Save Animation", 64, 136, g, COUNT(g), 0, 0, 0, 0, 0, 0};
+  for (;;) {
+    if (ui_run(&p) != OK) return 0;
+    if ((f != SA_HAM8 && f != SA_HAM6) || P.rgb) break;
+    ui_tell("HAM is for pages in true colour.");
+  }
+  *format = f, *from = MIN(a, b), *to = MAX(a, b);
+  return 1;
+}
+
+int req_rate(int *which, int *rate, int *delay, int *from, int *to) {
+  struct Gad g[] = {RADIO(2, 4, "The same for all:", which, 0), NUMBER(42, 3, 12, 0, rate, 1, 60), TEXT(56, 5, "a second"),
+                    TEXT(2, 22, "Or some longer than others:"), NUMBER(42, 32, 12, "Time of a frame", delay, 1, 9999), TEXT(56, 34, "/60 sec"),
+                    RADIO(4, 47, "only this frame", which, 1), RADIO(4, 59, "frames", which, 2), NUMBER(20, 58, 12, 0, from, 1, nframes), TEXT(34, 60, "to"), NUMBER(40, 58, 12, 0, to, 1, nframes), OK_CANCEL(74, 76)};
+  struct Panel p = {"Speed", 74, 92, g, COUNT(g), 0, 0, 0, 0, 0, 0};
+  int t;
+  if (ui_run(&p) != OK) return 0;
+  if (*from > *to) t = *from, *from = *to, *to = t;
+  return 1;
+}
+
+int req_pdf(int *paper, int *all) {
+  int none = 0;
+  struct Gad g[] = {TEXT(2, 4, "Paper:"), RADIO(4, 15, "A4", paper, PAPER_A4), RADIO(4, 27, "Letter", paper, PAPER_LETTER), RADIO(4, 39, "As large as the picture", paper, PAPER_PICTURE),
+                    OK_CANCEL(56, 74), RADIO(4, 54, "This frame", all ? all : &none, 0), RADIO(30, 54, "All frames", all ? all : &none, 1)};
+  struct Panel p = {"Save PDF", 56, 90, g, all ? COUNT(g) : COUNT(g) - 2, 0, 0, 0, 0, 0, 0};
+  return ui_run(&p) == OK;
 }
 
 /* ---- fonts ---- */

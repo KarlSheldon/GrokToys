@@ -51,6 +51,10 @@ std::vector<uint8_t> nyx_paint();
 std::vector<uint8_t> pc_share_handler();  // L:pc-handler: see guest/pcshare
 std::vector<uint8_t> nyx_paint_icon();
 
+// NyxPlay, the player for animations, from the same sources.
+std::vector<uint8_t> nyx_play();
+std::vector<uint8_t> nyx_play_icon();
+
 // Write Amiga hunk executables and README into out_dir.
 bool write_aaa_os_patches(const std::string& out_dir);
 

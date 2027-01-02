@@ -1922,12 +1922,15 @@ int name_kind(const char *name) { /* what the end of a name stands for */
   int n = str_len(name);
   if (n >= 4 && str_same(name + n - 4, ".png")) return FILE_PNG;
   if ((n >= 4 && str_same(name + n - 4, ".jpg")) || (n >= 5 && str_same(name + n - 5, ".jpeg"))) return FILE_JPEG;
+  if (n >= 4 && str_same(name + n - 4, ".pdf")) return FILE_PDF;
+  if (n >= 8 && str_same(name + n - 8, ".nyxanim")) return FILE_NYXANIM;
+  if (n >= 5 && str_same(name + n - 5, ".anim")) return FILE_ANIM;
   return FILE_IFF;
 }
 
 /* Puts another ending on the name of a picture, which has room for 108 characters. IFF files need none, so there only a wrong one goes away. */
 void name_ending(char *name, const char *ending) {
-  static const char *const known[] = {".iff", ".ilbm", ".lbm", ".ham", ".ham8", ".png", ".jpg", ".jpeg"};
+  static const char *const known[] = {".iff", ".ilbm", ".lbm", ".ham", ".ham8", ".png", ".jpg", ".jpeg", ".pdf", ".nyxanim", ".anim"};
   const int n = str_len(name), iff = name_kind(ending) == FILE_IFF;
   int i, cut = n;
   if (!n || (name_kind(name) == name_kind(ending))) return;
@@ -1947,4 +1950,162 @@ const char *picture_save(const char *name, const px *p, int w, int h, int rgb, i
     return e == stopped ? "Stopped. Nothing has been saved." : e;
   }
   return out_file(&o, name);
+}
+
+/* ---- PDF ---- */
+
+static void put_text(struct Out *o, const char *s) {
+  while (*s) w8(o, (u8)*s++);
+}
+static void put_num(struct Out *o, u32 v, int digits) { /* with zeros in front, if it is shorter */
+  char b[12];
+  int n = 0;
+  do b[n++] = (char)('0' + v % 10), v /= 10;
+  while (v || n < digits);
+  while (n) w8(o, (u8)b[--n]);
+}
+static void put_cent(struct Out *o, u32 v) { /* hundredths */
+  put_num(o, v / 100, 1);
+  w8(o, '.');
+  put_num(o, v % 100, 2);
+}
+
+/* The pictures keep every pixel: the packed data of a PNG file is just what PDF calls FlateDecode with a predictor. */
+const char *pdf_save(const char *name, int from, int to, int paper) {
+  struct Out o = {0, 0, 0, 0};
+  const int n = to - from + 1;
+  u32 *at = mem_get((u32)(n * 3 + 3) * 4), keep[256];
+  const char *e = at ? 0 : no_memory;
+  u32 w, h, pw, ph, iw, ih, big, xref;
+  int i, k;
+  copy_mem(keep, C.rgb, 1024);
+  /* in hundredths of a point (1/72 inch) */
+  w = (u32)P.w * (u32)MAX(D.ax, 1), h = (u32)P.h * (u32)MAX(D.ay, 1);
+  if (paper == PAPER_PICTURE) { /* 72 pixels for an inch */
+    const u32 one = (u32)MIN(MAX(D.ax, 1), MAX(D.ay, 1));
+    pw = iw = (u32)((u64)w * 100 / one), ph = ih = (u32)((u64)h * 100 / one);
+    big = MAX(pw, ph);
+    if (big > 1440000) pw = iw = (u32)((u64)iw * 1440000 / big), ph = ih = (u32)((u64)ih * 1440000 / big);
+  } else {
+    const int wide = w > h;
+    pw = paper == PAPER_A4 ? 59528 : 61200, ph = paper == PAPER_A4 ? 84189 : 79200;
+    if (wide) i = (int)pw, pw = ph, ph = (u32)i;
+    iw = pw - 7200, ih = (u32)((u64)iw * h / w); /* half an inch stays free */
+    if (ih > ph - 7200) ih = ph - 7200, iw = (u32)((u64)ih * w / h);
+  }
+  put_text(&o, "%PDF-1.4\n%");
+  w32(&o, 0xE2E3CFD3);
+  w8(&o, '\n');
+#define OBJECT(i) (at[(i)-1] = o.n, put_num(&o, (u32)(i), 1), put_text(&o, " 0 obj\n"))
+  if (!e) {
+    OBJECT(1);
+    put_text(&o, "<</Type/Catalog/Pages 2 0 R>>\nendobj\n");
+    OBJECT(2);
+    put_text(&o, "<</Type/Pages/Count ");
+    put_num(&o, (u32)n, 1);
+    put_text(&o, "/Kids[");
+    for (i = 0; i < n; ++i) put_num(&o, (u32)(3 + i * 3), 1), put_text(&o, " 0 R ");
+    put_text(&o, "]>>\nendobj\n");
+  }
+  for (i = 0; i < n && !e; ++i) {
+    struct Out png = {0, 0, 0, 0}, c = {0, 0, 0, 0};
+    const px *p = n > 1 || from != frame ? frame_peek(from + i) : P.base;
+    const u8 *d;
+    u32 idat = 0, got = 0, plte = 0, colours = 0, x, l;
+    if (frames[from + i].pal) copy_mem(C.rgb, frames[from + i].pal, 1024);
+    e = png_make(&png, p, P.w, P.h, P.rgb, 0);
+    if (!e && png.bad) e = no_memory;
+    if (e) {
+      mem_put(png.p);
+      break;
+    }
+    d = png.p;
+    for (x = 8; x + 12 <= png.n; x += l + 12) {
+      l = r32(d + x);
+      if (r32(d + x + 4) == ID('P', 'L', 'T', 'E')) plte = x + 8, colours = l / 3;
+      if (r32(d + x + 4) == ID('I', 'D', 'A', 'T')) got += l, idat = idat ? idat : x;
+    }
+    OBJECT(3 + i * 3);
+    put_text(&o, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 ");
+    put_cent(&o, pw);
+    w8(&o, ' ');
+    put_cent(&o, ph);
+    put_text(&o, "]/Resources<</XObject<</P ");
+    put_num(&o, (u32)(5 + i * 3), 1);
+    put_text(&o, " 0 R>>>>/Contents ");
+    put_num(&o, (u32)(4 + i * 3), 1);
+    put_text(&o, " 0 R>>\nendobj\n");
+    put_text(&c, "q ");
+    put_cent(&c, iw);
+    put_text(&c, " 0 0 ");
+    put_cent(&c, ih);
+    w8(&c, ' ');
+    put_cent(&c, (pw - iw) / 2);
+    w8(&c, ' ');
+    put_cent(&c, (ph - ih) / 2);
+    put_text(&c, " cm /P Do Q");
+    OBJECT(4 + i * 3);
+    put_text(&o, "<</Length ");
+    put_num(&o, c.n, 1);
+    put_text(&o, ">>\nstream\n");
+    if (c.bad) o.bad = 1;
+    for (x = 0; x < c.n && !c.bad; ++x) w8(&o, c.p[x]);
+    mem_put(c.p);
+    put_text(&o, "\nendstream\nendobj\n");
+    OBJECT(5 + i * 3);
+    put_text(&o, "<</Type/XObject/Subtype/Image/Width ");
+    put_num(&o, (u32)P.w, 1);
+    put_text(&o, "/Height ");
+    put_num(&o, (u32)P.h, 1);
+    put_text(&o, "/BitsPerComponent ");
+    put_num(&o, d[24], 1);
+    put_text(&o, "/ColorSpace");
+    if (plte) {
+      put_text(&o, "[/Indexed/DeviceRGB ");
+      put_num(&o, colours - 1, 1);
+      put_text(&o, "<");
+      for (x = 0; x < colours * 3; ++x) {
+        static const char hex[] = "0123456789ABCDEF";
+        w8(&o, (u8)hex[d[plte + x] >> 4]), w8(&o, (u8)hex[d[plte + x] & 15]);
+      }
+      put_text(&o, ">]");
+    } else put_text(&o, "/DeviceRGB");
+    put_text(&o, "/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors ");
+    put_num(&o, plte ? 1 : 3, 1);
+    put_text(&o, "/BitsPerComponent ");
+    put_num(&o, d[24], 1);
+    put_text(&o, "/Columns ");
+    put_num(&o, (u32)P.w, 1);
+    put_text(&o, ">>/Length ");
+    put_num(&o, got, 1);
+    put_text(&o, ">>\nstream\n");
+    if (grow(&o, got + 16))
+      for (x = idat; x + 12 <= png.n; x += l + 12) {
+        l = r32(d + x);
+        if (r32(d + x + 4) != ID('I', 'D', 'A', 'T')) continue;
+        copy_mem(o.p + o.n, d + x + 8, l);
+        o.n += l;
+      }
+    put_text(&o, "\nendstream\nendobj\n");
+    mem_put(png.p);
+    if (o.bad) e = no_memory;
+  }
+  copy_mem(C.rgb, keep, 1024);
+  if (!e) {
+    k = n * 3 + 3; /* with number 0 */
+    xref = o.n;
+    put_text(&o, "xref\n0 ");
+    put_num(&o, (u32)k, 1);
+    put_text(&o, "\n0000000000 65535 f \n");
+    for (i = 1; i < k; ++i) put_num(&o, at[i - 1], 10), put_text(&o, " 00000 n \n");
+    put_text(&o, "trailer\n<</Size ");
+    put_num(&o, (u32)k, 1);
+    put_text(&o, "/Root 1 0 R>>\nstartxref\n");
+    put_num(&o, xref, 1);
+    put_text(&o, "\n%%EOF\n");
+  }
+  mem_put(at);
+  if (!e) return out_file(&o, name);
+  mem_put(o.p);
+  return e;
 }

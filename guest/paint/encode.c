@@ -339,9 +339,12 @@ int enc_open(void) {
   hold = D.kind == K_HAM6 || D.kind == K_HAM8 || D.kind == K_HAM10 ? mem_get((u32)(hold_n * D.h) * 4) : 0;
   return scr && (hold || (D.kind != K_HAM6 && D.kind != K_HAM8 && D.kind != K_HAM10));
 }
-void *enc_hold(u32 *bytes) { /* belongs to what the display shows */
-  *bytes = hold ? (u32)(hold_n * D.h) * 4 : 0;
-  return hold;
+void enc_swap(struct Enc *e) {
+  const struct Enc t = *e;
+  e->scr = scr, e->scr_w = scr_w, e->hold = hold, e->hold_n = hold_n;
+  copy_mem(e->pal, dpal, 1024);
+  scr = t.scr, scr_w = t.scr_w, hold = t.hold, hold_n = t.hold_n;
+  copy_mem(dpal, t.pal, 1024);
 }
 void enc_close(void) {
   mem_put(scr);

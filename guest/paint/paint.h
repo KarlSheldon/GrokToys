@@ -5,7 +5,9 @@
  *   brush.c   custom brushes, perspective, text
  *   anim.c    frames, moves, light table
  *   iff.c     ILBM and ANIM files
- *   pics.c    PNG and JPEG files
+ *   pics.c    PNG, JPEG and PDF files
+ *   reel.c    animations as the display needs them: playing, NyxAnim files
+ *   play.c    the player, a program of its own
  *   encode.c  turns the composed screen into what each display format needs
  *   ui.c      panels, menus, requesters
  *   app.c     tools, commands, keys
@@ -98,6 +100,8 @@ int sys_modes(struct Mode *m, int max);
 int sys_open(const struct Mode *m, int w, int h, int depth);
 void sys_close(void);
 int sys_double(int on);  /* a second buffer for animations; returns whether there is one */
+int same_longs(const u32 *a, const u32 *b, int n); /* how many are the same at the start; 0 < n < 32768 */
+int sys_slow(void);      /* whether display memory is much slower than other memory */
 u8 **sys_back(void);     /* its planes, or 0 */
 void sys_flip(void);     /* shows it; D.plane and sys_back() trade places */
 void sys_palette(const u32 *rgb); /* all 256 colours of the display */
@@ -330,6 +334,7 @@ void spray(int x, int y);
 void sym_each(int x, int y, void (*f)(int, int));
 int range_steps(int r, u32 *rgb, u8 *idx, u8 *fade); /* the colours of a range one by one */
 void cycle_colours(u32 *out, u32 t60);
+void cycle_ranges(u32 *out, const u32 *pal, const struct Range *ranges, u32 t60);
 
 void page_flip(int vertical);
 void stencil_make(const u8 *locked, int tolerance);
@@ -346,6 +351,8 @@ void frame_go(int n);
 void frame_keep(void); /* store the current frame */
 const px *frame_peek(int n); /* read only, until the next call */
 void frames_reset(void);
+void frame_again(void); /* fetch the current frame once more */
+extern int play_rate; /* frames in a second */
 
 struct Move {
   int d[3], a[3], brush_d, brush_a, cyclic, slow_in, slow_out, count, come_to, record, fade;
@@ -373,11 +380,13 @@ struct Image {
   u32 ground; /* the colour below clear pixels */
 };
 struct Room { int w, h, ax, ay; }; /* and the width and height of a pixel */
-enum { FILE_IFF, FILE_PNG, FILE_JPEG };
+enum { FILE_IFF, FILE_PNG, FILE_JPEG, FILE_PDF, FILE_NYXANIM, FILE_ANIM };
 const char *picture_load(const char *name, struct Image *im); /* of any kind; returns 0, or what went wrong */
 const char *picture_read(const u8 *d, int n, struct Image *im, const struct Room *fit); /* fit: PNG and JPEG become as large as this; or 0 */
 int picture_size(const u8 *d, int n, int *w, int *h); /* of a PNG or JPEG file; 0: it is neither */
 const char *picture_save(const char *name, const px *p, int w, int h, int rgb, int kind, int quality, int brush); /* PNG or JPEG */
+enum { PAPER_A4, PAPER_LETTER, PAPER_PICTURE };
+const char *pdf_save(const char *name, int from, int to, int paper); /* a page for each frame */
 px picture_px(const struct Image *im, px c); /* a pixel on the ground of the picture, as 00RRGGBB */
 int name_kind(const char *name); /* what the end of a file name stands for */
 void name_ending(char *name, const char *ending);
@@ -400,7 +409,8 @@ extern int scr_w;
 #define UI_PX 0x01000000u
 int enc_open(void);
 void enc_close(void);
-void *enc_hold(u32 *bytes);
+struct Enc { px *scr; int scr_w; u32 *hold; int hold_n; u32 pal[256]; };
+void enc_swap(struct Enc *e); /* for a second display that is only memory */
 void enc_span(int y, int x0, int x1);
 void enc_palette(const u32 *rgb, int n); /* the display's colours have changed */
 extern u32 dpal[256];
@@ -409,6 +419,10 @@ u32 ham_row(const px *from, u8 *val, u8 *ctl, int n, int kind, u32 hold, const u
 /* ---- the program ---- */
 
 void app_run(const char *file);
+extern const char program[];      /* its name */
+extern char arg_files[16][256];  /* all files that it was started with; the first is the one for app_run */
+extern int narg_files;
+extern char arg_rest[256];       /* what comes after the file in the Shell */
 extern const char *app_trouble; /* why it has come to an end, if there is a reason */
 extern const char version[];
 

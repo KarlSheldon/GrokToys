@@ -49,7 +49,46 @@ Also there: gradients along shapes, patterns, perspective with Return on the num
 
 Alt-`=` adds a frame. `1` and `2` go back and forth, `4` plays, `5` plays once, `6` plays there and back, Space stops. While it plays, the cursor keys left and right change the speed. **Anim > Move** flies a brush through the frames in three dimensions, **Camera** does the same with the picture, and **Anim Brush** is a brush with several pictures. A frame can have its own palette and duration.
 
-The first round of playing works out the frames for the display. From then on they come ready from memory and are shown with two buffers, without tearing.
+The first round of playing works out the frames for the display ("Preparing" in the title line). From then on they come ready from memory and are shown with two buffers, without tearing.
+
+**Anim > Load** and **Save** (right Amiga-a) ask for the format:
+
+- **NyxAnim, for this screen** keeps the frames as the display needs them, so nothing has to be worked out when it plays. A file for a HAM8 screen plays in HAM8, one for a 24-bit screen in 24 bits. This is the one to choose for smooth playing.
+- **NyxAnim in 24 bits** keeps the full colour of a 24-bit page, whatever the screen is.
+- **IFF ANIM** is for DeluxePaint and other Amiga programs. A 24-bit page can be written as HAM8 or HAM6, which they can show.
+- **One picture for each frame** writes IFF, PNG or JPEG files for programs on the PC.
+
+*Load* recognizes both formats by what is in the file. Animations have no sound.
+
+## NyxPlay, the player
+
+`NyxPlay` next to NyxPaint on the Workbench disk shows NyxAnim and IFF ANIM files, and IFF, PNG and JPEG pictures, without the paint program. A double click opens a file requester. To play several files one after the other, click them with Shift held down and double-click NyxPlay last.
+
+From the Shell: `SYS:NyxPlay file [options]`, for example `SYS:NyxPlay PC:ball.nyxanim PINGPONG SPEED`.
+
+| Option | Meaning |
+| --- | --- |
+| `ONCE`, `PINGPONG`, `BACK` | once, there and back, backwards; otherwise round and round |
+| `LOOP n`, `TIME s` | stop after n rounds or s seconds |
+| `RATE n` | pictures in a second, 1 to 60, instead of what the file says |
+| `SPEED` | show the speed that is reached |
+| `CYCLE` | cycle the colours |
+| `DISK` | read from the disk while it plays, and use little memory; files that do not fit into memory do this by themselves |
+
+| Key | While it plays |
+| --- | --- |
+| Space | stop and go on |
+| `1` `2` | one frame back, one forward (Shift: first, last) |
+| `4` `5` `6` | round, once, there and back (Shift with `4` or `5`: backwards) |
+| Left, Right | slower, faster |
+| `r` `s` Tab | turn round, show the speed, cycle the colours |
+| `n` `l` `o` | next file, last one, open another |
+| Esc, `q` | leave |
+| a mouse button, `Help` | the panel with all settings |
+
+An animation that the display cannot show is changed to the nearest mode once, before it starts: a 24-bit one plays in HAM8 on an Amiga with AGA. That takes a while on a slow processor.
+
+At normal speed of the emulator these play at their full 25 pictures in a second: 320x256 in up to 256 colours, HAM6, HAM8, HAM10, chunky and PACKLUT, 640x480 in 16 and 24 bits. That is for pictures in which a part moves. When every pixel changes in every frame, large formats are slower; `SPEED` shows it.
 
 ## Files
 
@@ -58,7 +97,10 @@ The first round of playing works out the frames for the display. From then on th
 | Pictures, brushes | IFF ILBM: 1 to 8 planes, EHB, HAM6, HAM8, 24-bit, 32-bit; loads PBM and 10-plane HAM as well |
 | Pictures, brushes | PNG: reads every kind, also interlaced and with transparency; writes palette pictures as such, the rest in 24 bits |
 | Pictures, brushes | JPEG: reads baseline and progressive files in colour, grey and CMYK, and turns photos the right way up; writes with a quality from 1 to 100 |
-| Animations, anim brushes | IFF ANIM with delta compression |
+| Pictures, animations | PDF: writes one picture to a page, on A4, Letter or a page as large as the picture |
+| Animations | NyxAnim (`.nyxanim`): the own format, for smooth playing in every mode |
+| Animations, anim brushes | IFF ANIM with delta compression, as DeluxePaint III to V use it: 2 to 256 colours, EHB, HAM6, HAM8 and 24-bit |
+| Animations | one IFF, PNG or JPEG picture for each frame, with the number in the name |
 | Palettes, stencils, macros | IFF, and an own format for macros |
 
 **Picture > Save > As It Is** writes a 24-bit page as a 24-bit file. **HAM8** and **HAM6** write what other Amiga programs can show. **PNG** and **JPEG** write what PCs and the web use. *As It Is* does that too when the name ends in `.png`, `.jpg` or `.jpeg`.
@@ -69,7 +111,9 @@ When a PNG or JPEG is larger than the screen, NyxPaint asks. **Fit It** makes it
 
 PNG and JPEG files have square pixels. A page from a screen with other pixels, such as 640x256, looks wide and low on a PC. Use 640x512, 1280x1024 or a 320x256 format for pictures that go there.
 
-The volume `PC:` is a folder of the PC: `shared`, next to the emulator. Put pictures there, and choose **Disks** in the file requester, then `PC:`. A full name such as `PC:sun.png` in the *File* field works too.
+**Picture > Save > PDF** asks for the paper and, when there are several frames, whether all of them should be in it. Pictures in the PDF have all their pixels and lose nothing. A name that ends in `.pdf` makes *As It Is* write a PDF on A4 too. NyxPaint cannot load PDF files.
+
+The volume `PC:` is a folder of the PC: `shared`, next to the emulator. It is there on every Amiga model of the emulator that starts from a hard disk with Workbench 2.1 or later. Put pictures there, and choose **Disks** in the file requester, then `PC:`. A full name such as `PC:sun.png` in the *File* field works too.
 
 ## Memory and processor
 
@@ -91,10 +135,10 @@ At normal speed of the emulator a full redraw takes the times below. Painting is
 
 ## Not included
 
-Printing, ARexx, the pressure of graphics tablets, and a separate player program for animations.
+Printing (save a PDF and print it on the PC), ARexx, the pressure of graphics tablets, and sound in animations.
 
 ## For developers
 
-The source is in `guest/paint`; the head of `paint.h` says what is in which file. `guest/build.sh` builds the program and its icon into `src/host/nyx_paint.inc`, and `patch_workbench_disk_for_aaa` adds both to the Workbench disk once, with `S/AAA-NyxPaint` as the record. When a new version is released, add the size and FNV-1a hash of the old one to `kEarlier` in `src/host/aaa_disk_patch.cpp`, so that disks with it get the new one.
+The source is in `guest/paint`; the head of `paint.h` says what is in which file. The NyxAnim format is described there in `reel.h`, and `play.c` is the player. `guest/build.sh` builds both programs and their icons into `src/host/nyx_paint.inc`, and `patch_workbench_disk_for_aaa` adds them to the Workbench disk once, with `S/AAA-NyxPaint` and `S/AAA-NyxPlay` as the record. When a new version is released, add the size and FNV-1a hash of the old one to `kEarlier` in `src/host/aaa_disk_patch.cpp`, so that disks with it get the new one.
 
 Everything except `sys_amiga.c` and `start.S` also builds on a PC. `guest/paint/run.sh DIRECTORY` runs the tests of the engine with the address sanitizer, and `uitest.c` drives the whole program with random input.

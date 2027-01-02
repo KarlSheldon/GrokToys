@@ -73,7 +73,7 @@ When the boot disk is damaged, the emulator says so at the start and offers a fr
 
 ## Shared folder (PC:)
 
-The folder `shared` next to `AiAAA.exe` is the volume `PC:` on the Amiga. Both sides read and write the same files, at once and without a restart. *Shared Folder > Open the folder* shows it in Windows.
+The folder `shared` next to `AiAAA.exe` is the volume `PC:` on the Amiga. Both sides read and write the same files, at once and without a restart. It works on every Amiga model and with every processor, with and without AAA, when the Amiga starts from a hard disk with Workbench 2.1 or later. *Shared Folder > Open the folder* shows it in Windows.
 
 - In the Workbench, files without an icon appear with *Window > Show > All Files*. In the Shell and in file requesters they are always there.
 - The Amiga cannot leave this folder, and it cannot make files with names that Windows does not allow. Comments and protection bits are not kept.
@@ -115,9 +115,11 @@ Sound has priority over the picture. When other programs leave too little time, 
 
 ## NyxPaint
 
-`NyxPaint` on the Workbench disk is a paint and animation program in the style of the classic Amiga ones. It paints in every mode of the machine: PAL and NTSC from low to super high resolution with up to 256 colours, EHB, HAM6 and HAM8, and all AAA/Nyx formats with HAM10, 16-bit and 24-bit colour up to 1280x1024. It loads and saves IFF, PNG and JPEG. Open the `WB31` disk and double-click the icon. Like the demo, it is added at the next start to disks that were already set up (`S/AAA-NyxPaint` records that).
+`NyxPaint` on the Workbench disk is a paint and animation program in the style of the classic Amiga ones. It paints in every mode of the machine: PAL and NTSC from low to super high resolution with up to 256 colours, EHB, HAM6 and HAM8, and all AAA/Nyx formats with HAM10, 16-bit and 24-bit colour up to 1280x1024. It loads and saves IFF, PNG and JPEG, and saves PDF. Open the `WB31` disk and double-click the icon. Like the demo, it is added at the next start to disks that were already set up (`S/AAA-NyxPaint` records that).
 
 It reads and writes IFF ILBM and ANIM files, uses the 64-bit instructions of the 68060-64, and keeps frames and undo steps in the memory above 4 GB. [docs/NYXPAINT.md](docs/NYXPAINT.md) has the tools, keys and details.
+
+`NyxPlay`, next to it, plays animations without the paint program: IFF ANIM files of DeluxePaint and others, and NyxAnim files (`.nyxanim`) from NyxPaint, which keep every frame ready for the display and so play smoothly in all modes. It shows pictures as well.
 
 ## AAABoing demo
 

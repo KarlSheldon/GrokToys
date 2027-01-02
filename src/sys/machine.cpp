@@ -739,7 +739,8 @@ Machine::Machine(Config cfg)
   }
   // After every substitution above, so whichever Kickstart is used gets the modes.
   aaa_patch_ = {};
-  pc_share_.configure(cfg_.a4000 != 0 ? cfg_.pc_share : std::string(), [this](uint32_t addr, size_t n) { return ram_span(addr, n); });
+  pc_share_.configure(cfg_.pc_share, [this](uint32_t addr, size_t n) { return ram_span(addr, n); },
+                      [this](uint32_t addr, uint8_t* data, size_t n, bool to_amiga) { return ram_copy(addr, data, n, to_amiga); });
   if (cfg_.aaa && cfg_.aaa_modes_patch && !kick_.empty()) aaa_patch_ = patch_kickstart_for_aaa(kick_);
   if (cfg_.a3000 != 0 && cfg_.hdf.empty() && cfg_.scsi_hd0.empty()) {
     const char* a3k_hd = (cfg_.a3000 == 5) ? "disks/a3500_wb20.hdf"
@@ -1145,6 +1146,10 @@ Machine::Machine(Config cfg)
     if (!aaa_disk_.workbench && !cfg_.hdf.empty() && !cfg_.hd0_ro) {
       aaa_disk_ = patch_workbench_disk_for_aaa(cfg_.hdf);
     }
+  }
+  if (!aaa_patch_.applied && pc_share_.on()) {  // PC: on every other Amiga too
+    if (!cfg_.scsi_hd0.empty() && !cfg_.scsi_hd0_ro) aaa_disk_ = add_pc_share_to_disk(cfg_.scsi_hd0);
+    if (!aaa_disk_.workbench && !cfg_.hdf.empty() && !cfg_.hd0_ro) aaa_disk_ = add_pc_share_to_disk(cfg_.hdf);
   }
   for (const auto& message : {aaa_patch_.message, aaa_disk_.message}) {
     if (!message.empty()) note("AAA: " + message + "\n");
@@ -7518,6 +7523,22 @@ uint8_t* Machine::ram_span(uint32_t addr, size_t n) {
   }
   if (uint8_t* p = high_chip_ptr(addr, n)) return p;
   return z3_ptr(addr, n);
+}
+
+// Memory that is not in one piece here, or on a card with a window of its own: as the CPU sees it.
+bool Machine::ram_copy(uint32_t addr, uint8_t* data, size_t n, bool to_amiga) {
+  if (cpu_24bit_bus()) addr &= 0x00FFFFFFu;
+  const uint64_t end = uint64_t{addr} + n;
+  const auto in = [&](uint32_t from, uint64_t to) { return addr >= from && end <= to; };
+  if (!in(0, 0x00A00000u) && !in(0x00C00000u, 0x00D80000u) && !in(0x01000000u, 1ull << 32)) return false;  // no registers
+  const bool was = in_cpu_step_;
+  in_cpu_step_ = false;  // takes no time on the Amiga's bus
+  for (size_t i = 0; i < n; ++i) {
+    if (to_amiga) write8(addr + static_cast<uint32_t>(i), data[i]);
+    else data[i] = read8(addr + static_cast<uint32_t>(i));
+  }
+  in_cpu_step_ = was;
+  return true;
 }
 
 // Does the transfer that an IOStdReq asks for: see guest/aaamodes/scsi64.c.

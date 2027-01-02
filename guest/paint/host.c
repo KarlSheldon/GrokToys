@@ -9,6 +9,8 @@
 #include "host.h"
 
 struct Disp D;
+char arg_files[16][256], arg_rest[256];
+int narg_files;
 u32 host_pal[256], host_time;
 long host_memory, host_limit = 1L << 40;
 
@@ -37,7 +39,7 @@ void mem_put(void *p) {
   free(h);
 }
 u32 mem_free(int what) { return what == 0 ? 15000 : what == 1 ? 1700000 : 2250000; }
-void copy_mem(void *to, const void *from, u32 n) { memmove(to, from, n); }
+void copy_mem(void *to, const void *from, u32 n) { if (n) memmove(to, from, n); }
 
 static void *stores[4096];
 int store_new(struct Store *s, u32 n) {
@@ -107,6 +109,12 @@ void sys_close(void) {
   D.w = D.h = 0;
 }
 static u8 *second[10];
+int same_longs(const u32 *a, const u32 *b, int n) {
+  int i = 0;
+  while (i < n && a[i] == b[i]) ++i;
+  return i;
+}
+int sys_slow(void) { static int n; return ++n & 1; }
 u8 **sys_back(void) { return second[0] ? second : 0; }
 int sys_double(int on) {
   int i;

@@ -1,20 +1,22 @@
 /* The program: layout, tools, commands, keys. */
 #include "app.h"
+#include "reel.h"
 
-const char version[] = "NyxPaint 1.0";
+const char program[] = "NyxPaint", version[] = "NyxPaint 1.1";
+const char version_tag[] __attribute__((used, aligned(4))) = "$VER: NyxPaint 1.1 (2.1.2027)";
 const char *app_trouble;
 
 enum { T_DOT, T_FREE, T_LINE, T_CURVE, T_FILL, T_AIR, T_RECT, T_CIRC, T_ELL, T_POLY, T_BRUSH, T_TEXT, T_GRID, T_SYM, T_MAG, T_ZOOM, T_UNDO, T_CLR, NTOOLS };
 
 enum {
-  C_NONE, C_LOAD, C_SAVE, C_SAVE_HAM8, C_SAVE_HAM6, C_SAVE_PNG, C_SAVE_JPEG, C_DELETE, C_FLIPH, C_FLIPV, C_SWAP, C_COPY_SPARE, C_MERGE_F, C_MERGE_B, C_DEL_PAGE, C_SIZE, C_SHOW,
+  C_NONE, C_LOAD, C_SAVE, C_SAVE_HAM8, C_SAVE_HAM6, C_SAVE_PNG, C_SAVE_JPEG, C_SAVE_PDF, C_DELETE, C_FLIPH, C_FLIPV, C_SWAP, C_COPY_SPARE, C_MERGE_F, C_MERGE_B, C_DEL_PAGE, C_SIZE, C_SHOW,
   C_FORMAT, C_ABOUT, C_QUIT,
   C_BLOAD, C_BSAVE, C_BSAVE_PNG, C_BSAVE_JPEG, C_BCOPY, C_BPASTE, C_BRESTORE, C_BTO_SPARE, C_BSWAP, C_MORPH, C_STRETCH, C_HALVE, C_DOUBLE, C_DOUBLEX, C_DOUBLEY, C_BSIZE,
   C_BFLIPX, C_BFLIPY, C_OUTLINE, C_TRIM, C_ROT90, C_ROTATE, C_SHEAR, C_BENDH, C_BENDV, C_HANDLE, C_PLACE, C_SOLID, C_BTRANS, C_BG_FG, C_BG_X_FG,
   C_BREMAP, C_BPAL, C_FRAME_ONLY, C_BFREE, C_PATTERN,
   C_MODE, /* and the next ones */
-  C_ALOAD = C_MODE + NMODES, C_ASAVE, C_AAPPEND, C_MOVE, C_CAMERA, C_ABLOAD, C_ABSAVE, C_ABPICK, C_ABSET, C_ABUSE, C_ABFREE, C_ADD, C_COPYF, C_DELF, C_DELALL,
-  C_SETF, C_ASET, C_PANEL, C_GOTO, C_PLAY, C_ONCE, C_PING, C_PREV, C_NEXT, C_FIRST, C_LAST, C_PREVC, C_NEXTC, C_MARK_S, C_MARK_E, C_OWN_PAL, C_DELAY,
+  C_ALOAD = C_MODE + NMODES, C_ASAVE, C_AAPPEND, C_MOVE, C_CAMERA, C_ABLOAD, C_ABSAVE, C_ABPICK, C_ABSET, C_ABUSE, C_ABFREE, C_ADD, C_ADDN, C_COPYF, C_DELF, C_DELR, C_DELALL, C_TURNF,
+  C_SETF, C_ASET, C_PANEL, C_GOTO, C_AGAIN, C_PLAY, C_ONCE, C_PING, C_BACK, C_ONCE_B, C_PREV, C_NEXT, C_FIRST, C_LAST, C_PREVC, C_NEXTC, C_MARK_S, C_MARK_E, C_OWN_PAL, C_ONE_PAL, C_PAL_TO, C_DELAY,
   C_MIXER, C_RANGES, C_CYCLE, C_PRESTORE, C_PDEFAULT, C_PLOAD, C_PSAVE, C_ARRANGE, C_TRUE, C_RECOMPUTE, C_XCHG, C_RANGE_REV,
   C_STENCIL, C_REMAKE, C_LOCKFG, C_SREVERSE, C_STENCIL_ON, C_SSHOW, C_SPAINT, C_SFREE, C_SLOAD, C_SSAVE, C_LIGHT, C_LIGHT_ON, C_FIX, C_UNFIX, C_EFFECTS,
   C_AA0, C_AA1, C_AA2, C_AANEXT, C_PROCESS, C_TRANS, C_PERSP, C_PRESET, C_PFILL, C_PSET, C_TEXTURE, C_TLOAD, C_TBRUSH, C_TINVERT, C_MEDIUM,
@@ -91,7 +93,10 @@ static void view_rows(const struct View *v, int y, const px *row, int lo, int hi
     int n = b - a, room = w - a * z;
     if (z == 1) { /* only what is different: sending it costs much more than comparing */
       n = MIN(n, room);
-      while (n > 0 && *to == *from) ++to, ++from, --n, ++a;
+      if (n > 0) {
+        const int same = same_longs(to, from, n);
+        to += same, from += same, n -= same, a += same;
+      }
       while (n > 0 && to[n - 1] == from[n - 1]) --n;
       if (!n) return;
       copy_mem(to, from, (u32)n * 4);
@@ -288,7 +293,7 @@ static void toolbox_draw(void) {
 #define S(n, s) {n, 0, 0, 0, 0, s}
 static const struct Item m_flip[] = {I("Left-Right", 0, C_FLIPH), I("Top-Bottom", 0, C_FLIPV), END};
 static const struct Item m_spare[] = {I("Swap", "j", C_SWAP), I("Copy There", "^j", C_COPY_SPARE), I("Merge in Front", 0, C_MERGE_F), I("Merge Behind", 0, C_MERGE_B), I("Delete This", 0, C_DEL_PAGE), END};
-static const struct Item m_save[] = {I("As It Is", "A-s", C_SAVE), I("HAM8", 0, C_SAVE_HAM8), I("HAM6", 0, C_SAVE_HAM6), I("PNG", 0, C_SAVE_PNG), I("JPEG", 0, C_SAVE_JPEG), END};
+static const struct Item m_save[] = {I("As It Is", "A-s", C_SAVE), I("HAM8", 0, C_SAVE_HAM8), I("HAM6", 0, C_SAVE_HAM6), I("PNG", 0, C_SAVE_PNG), I("JPEG", 0, C_SAVE_JPEG), I("PDF...", 0, C_SAVE_PDF), END};
 static const struct Item m_picture[] = {I("Load...", "A-l", C_LOAD), S("Save", m_save), I("Delete File..", "A-d", C_DELETE), S("Flip", m_flip), S("Spare Page", m_spare),
                                         I("Page Size...", 0, C_SIZE), I("Show Page", "S", C_SHOW), I("Screen Format...", 0, C_FORMAT), I("Undo", "u", C_UNDO), I("Redo", "U", C_REDO),
                                         I("Clear", "K", C_CLEAR), I("About...", "?", C_ABOUT), I("Quit", "A-q", C_QUIT), END};
@@ -306,12 +311,13 @@ static const struct Item m_mode[] = {V("Matte", "F1", C_MODE + M_MATTE, &O.mode,
                                      V("Cycle", "F7", C_MODE + M_CYCLE, &O.mode, M_CYCLE), V("Smooth", "F8", C_MODE + M_SMOOTH, &O.mode, M_SMOOTH), V("Mix", 0, C_MODE + M_MIX, &O.mode, M_MIX),
                                      V("Half Bright", 0, C_MODE + M_HBRITE, &O.mode, M_HBRITE), V("Rub Through", 0, C_MODE + M_RUB, &O.mode, M_RUB), END};
 static const struct Item m_abrush[] = {I("Load...", 0, C_ABLOAD), I("Save...", 0, C_ABSAVE), I("Pick Up", 0, C_ABPICK), I("Settings...", 0, C_ABSET), I("Use", 0, C_ABUSE), I("Free", 0, C_ABFREE), END};
-static const struct Item m_frames[] = {I("How Many...", 0, C_SETF), I("Add One", "@=", C_ADD), I("Copy to All", "^f", C_COPYF), I("Delete This", "A--", C_DELF), I("Delete Others", 0, C_DELALL),
-                                       I("Own Palette", 0, C_OWN_PAL), I("Delay...", 0, C_DELAY), END};
-static const struct Item m_play[] = {I("Play", "4", C_PLAY), I("Once", "5", C_ONCE), I("Ping-Pong", "6", C_PING), I("Settings...", 0, C_ASET), END};
+static const struct Item m_fpal[] = {I("One per Frame", 0, C_OWN_PAL), I("Copy to...", 0, C_PAL_TO), I("One for All", 0, C_ONE_PAL), END};
+static const struct Item m_frames[] = {I("How Many...", 0, C_SETF), I("Add One", "@=", C_ADD), I("Add More...", 0, C_ADDN), I("Copy to...", "^f", C_COPYF), I("Delete This", "A--", C_DELF),
+                                       I("Delete Some...", 0, C_DELR), I("Delete Others", 0, C_DELALL), I("Turn Round...", 0, C_TURNF), S("Palettes", m_fpal), I("Speed...", 0, C_DELAY), END};
+static const struct Item m_play[] = {I("Play", "4", C_PLAY), I("Once", "5", C_ONCE), I("Ping-Pong", "6", C_PING), I("Backwards", "$", C_BACK), I("Once Back", "%", C_ONCE_B), I("Settings...", 0, C_ASET), END};
 static const struct Item m_key[] = {I("Start Here", 0, C_MARK_S), I("End Here", 0, C_MARK_E), END};
 static const struct Item m_anim[] = {I("Load...", 0, C_ALOAD), I("Append...", 0, C_AAPPEND), I("Save...", 0, C_ASAVE), I("Move...", "M", C_MOVE), S("Key Positions", m_key), I("Camera...", "N", C_CAMERA),
-                                     S("Anim Brush", m_abrush), S("Frames", m_frames), S("Play", m_play), I("Go To...", "3", C_GOTO), V("Control Panel", "@a", C_PANEL, &panel_on, 1),
+                                     S("Anim Brush", m_abrush), S("Frames", m_frames), S("Play", m_play), I("Go To...", "3", C_GOTO), I("Go There Again", "#", C_AGAIN), V("Control Panel", "@a", C_PANEL, &panel_on, 1),
                                      V("Light Table", "l", C_LIGHT_ON, &L.on, 1), I("Light Setup...", "^l", C_LIGHT), END};
 static const struct Item m_colour[] = {I("Mixer...", "p", C_MIXER), I("Ranges...", "^r", C_RANGES), V("Cycle", "Tab", C_CYCLE, &cycling, 1), I("Arrange...", "P", C_ARRANGE), I("Restore", 0, C_PRESTORE),
                                        I("Default", 0, C_PDEFAULT), I("Load...", 0, C_PLOAD), I("Save...", 0, C_PSAVE), I("Swap Fg/Bg", 0, C_XCHG),
@@ -372,25 +378,35 @@ static void info_text(const char *s) {
 
 /* ---- control panel for the animation ---- */
 
-static const char *const ap_names[8] = {"|<", "<", ">", ">|", "Play", "Ping", "+", "-"};
-static const int ap_commands[8] = {C_FIRST, C_PREV, C_NEXT, C_LAST, C_PLAY, C_PING, C_ADD, C_DELF};
-static int ap_x[9];
+static const char *const ap_names[] = {"|<", "<", ">", ">|", "<<", ">>", "Ping", "+", "-"};
+static const int ap_commands[] = {C_FIRST, C_PREV, C_NEXT, C_LAST, C_BACK, C_PLAY, C_PING, C_ADD, C_DELF}, ap_others[] = {C_GOTO, C_GOTO, C_GOTO, C_GOTO, C_ASET, C_ASET, C_ASET, C_SETF, C_DELR};
+#define AP COUNT(ap_names)
+static int ap_x[AP + 1];
+static struct Rect ap_slide;
 static void apanel_draw(void) {
   int i, x = apanel.x0;
   char b[40], *p;
   if (!panel_on) return;
   box(apanel.x0, apanel.y0, apanel.x1, apanel.y1, pens[PEN_MID]);
-  for (i = 0; i < 8; ++i) {
+  for (i = 0; i < AP; ++i) {
     const int w = str_len(ap_names[i]) * FW + 6 * sx;
     ap_x[i] = x;
     frame3d(x, apanel.y0, x + w, apanel.y1, 0);
     text(x + 3 * sx, apanel.y0 + 3 * sy, ap_names[i], PEN_DARK);
     x += w;
   }
-  ap_x[8] = x;
+  ap_x[AP] = x;
   p = str_num(b, frame + 1);
   str_num(str_add(p, "/"), nframes);
   text_fit(x + 4 * sx, apanel.y0 + 3 * sy, b, PEN_DARK, (apanel.x1 - x) / FW - 1);
+  ap_slide = apanel;
+  ap_slide.x0 = x + (str_len(b) + 1) * FW + 4 * sx, ap_slide.x1 -= 2 * sx;
+  if (ap_slide.x1 - ap_slide.x0 < 40 * sx) ap_slide.x1 = ap_slide.x0;
+  else {
+    const int room = ap_slide.x1 - ap_slide.x0 - 4 * sx, w = MAX(room / nframes, 6 * sx), at = nframes > 1 ? (int)((long long)(room - w) * frame / (nframes - 1)) : 0;
+    frame3d(ap_slide.x0, ap_slide.y0 + sy, ap_slide.x1, ap_slide.y1 - sy, 1);
+    box(ap_slide.x0 + 2 * sx + at, ap_slide.y0 + 3 * sy, ap_slide.x0 + 2 * sx + at + w, ap_slide.y1 - 3 * sy, pens[PEN_DARK]);
+  }
 }
 
 /* ---- the display ---- */
@@ -1245,6 +1261,8 @@ static void polygon_end(void) { /* Space */
 static char pic_name[PATH], brush_name[PATH], anim_name[PATH], pal_name[PATH], sten_name[PATH], macro_name[PATH], cels_name[PATH];
 
 static u32 stop_poll;
+static u32 picture_shown;
+
 static int progress_show(const char *what, int done, int of) {
   char b[60], *p;
   struct Ev e;
@@ -1255,7 +1273,8 @@ static int progress_show(const char *what, int done, int of) {
   str_num(str_add(p, "/"), of);
   str_add(note, b);
   bar_draw();
-  refresh();
+  if (done >= of || sys_ticks() - picture_shown >= 50) refresh(), picture_shown = sys_ticks(); /* the picture takes time too */
+  else flush();
   while (sys_event(&e, 0))
     if (e.type == EV_KEY && (e.key == KEY_ESC || e.key == ' ')) go = 0;
   return go;
@@ -1350,6 +1369,26 @@ static void picture_show(struct Image *im) {
   page_ready();
 }
 
+static void picture_here(const struct Image *im) { /* into the frame of an animation */
+  int x, y;
+  const int own = !P.rgb && !im->rgb && im->has_colours;
+  sys_pointer(PTR_BUSY);
+  if (own && frames[frame].pal) { /* it takes the palette along */
+    last_colours = C;
+    for (x = 0; x < MIN(ncol, im->has_colours); ++x) C.rgb[x] = im->c.rgb[x];
+    copy_mem(frames[frame].pal, C.rgb, 1024);
+    show_palette();
+  }
+  for (y = 0; y < P.h; ++y)
+    for (x = 0; x < P.w; ++x) {
+      const px c = x < im->w && y < im->h ? im->p[y * im->w + x] : 0;
+      P.work[y * P.w + x] = x >= im->w || y >= im->h ? bg : to_page(picture_px(im, c));
+    }
+  touch_all();
+  op_commit();
+  redraw_all();
+}
+
 static void load_picture(const char *name) {
   struct Image im;
   const char *e = "The file cannot be read.";
@@ -1374,38 +1413,71 @@ static void load_picture(const char *name) {
     ui_tell(e);
     return;
   }
-  picture_show(&im);
+  if (nframes > 1 && ui_ask("Load it into this frame,\nor start anew with it?", "This Frame", "Anew")) picture_here(&im);
+  else picture_show(&im);
   mem_put(im.p);
 }
 
+static void report(const char *e) {
+  if (e) ui_tell(e);
+}
+
+static int file_head(const char *name, u8 *d, int n) { /* what it starts with */
+  const int f = f_open(name, 0);
+  int got = 0, i;
+  if (f) got = f_read(f, d, n), f_close(f);
+  for (i = MAX(got, 0); i < n; ++i) d[i] = 0;
+  return got == n;
+}
+enum { NO_ANIM, IFF_ANIM, NYX_ANIM };
+static int anim_kind(const char *name) {
+  u8 d[12];
+  if (!file_head(name, d, 12)) return NO_ANIM;
+  return is_reel(d, 12) ? NYX_ANIM : d[0] == 'F' && d[1] == 'O' && d[8] == 'A' && d[9] == 'N' && d[10] == 'I' ? IFF_ANIM : NO_ANIM;
+}
+
 static void load_anim(const char *name, int append) {
-  const char *e;
+  const char *e = 0;
+  const int kind = anim_kind(name);
+  struct Reel r;
   sys_pointer(PTR_BUSY);
-  if (!append) {
-    struct Image im;
-    e = ilbm_load(name, &im); /* the first frame tells size and format */
-    if (e) {
-      ui_tell(e);
+  if (kind == NYX_ANIM) e = reel_load(&r, name);
+  if (!e && !append) {
+    struct Image *im = mem_get(sizeof(*im));
+    int ok = 0;
+    e = !im ? no_memory : kind == NYX_ANIM ? reel_first(&r, im) : ilbm_load(name, im); /* the first frame tells size and format */
+    if (!e) {
+      picture_show(im);
+      mem_put(im->p);
+      ok = !quit && P.w == im->w && P.h == im->h;
+    }
+    mem_put(im);
+    if (!ok) {
+      if (kind == NYX_ANIM) reel_free(&r);
+      report(e);
       return;
     }
-    picture_show(&im);
-    mem_put(im.p);
-    if (quit || P.w != im.w || P.h != im.h) return;
     sys_pointer(PTR_BUSY);
+  } else if (e) {
+    ui_tell(e);
+    return;
   }
-  e = anim_load(name, append);
+  if (kind == NYX_ANIM) {
+    const int rate = r.rate;
+    e = reel_frames(&r, append);
+    reel_free(&r);
+    if (!append) play_rate = rate;
+  } else e = anim_load(name, append);
+  if (!append) play_from = 1, play_to = 0;
   note[0] = 0;
   panel_on = 1;
   show_palette();
   redraw_all();
-  if (e) ui_tell(e);
+  report(e);
 }
 
 static int load_name(const char *title, char *name) { return ui_file(title, "Load", name, 1, 0); }
 static int save_name(const char *title, char *name) { return ui_file(title, "Save", name, 0, 0); }
-static void report(const char *e) {
-  if (e) ui_tell(e);
-}
 static const char *load_image(const char *name, struct Image *im) {
   const char *e;
   sys_pointer(PTR_BUSY);
@@ -1420,7 +1492,14 @@ static int save_other(const char *name, const px *p, int w, int h, int brush) {
   static int quality = 90;
   const int kind = name_kind(name);
   const char *e;
-  if (kind == FILE_IFF) return 0;
+  if (kind == FILE_PDF && !brush) {
+    sys_pointer(PTR_BUSY);
+    report(pdf_save(name, frame, frame, PAPER_A4));
+    note[0] = 0;
+    bar_draw();
+    return 1;
+  }
+  if (kind != FILE_PNG && kind != FILE_JPEG) return 0;
   if (kind == FILE_JPEG && !ui_number("JPEG", "Quality", &quality, 1, 100)) return 1;
   sys_pointer(PTR_BUSY);
   e = picture_save(name, p, w, h, P.rgb, kind, quality, brush);
@@ -1432,96 +1511,151 @@ static int save_other(const char *name, const px *p, int w, int h, int brush) {
 
 /* ---- playing ---- */
 
-static void play(int how, int back) { /* 0 endless, 1 once, 2 forwards and backwards */
-  const int from = CLAMP(play_from - 1, 0, nframes - 1), to = play_to ? MIN(play_to, nframes) - 1 : nframes - 1, n = to - from + 1;
-  struct Store *ready; /* frames as the display needs them, from the second time on */
-  int i = back ? n - 1 : 0, step = back ? -1 : 1, k, planes = 0, stop = 0, rate = play_rate, other = 0; /* other: the display does not show scr */
-  u32 hold_size;
-  void *const hold_at = enc_hold(&hold_size);
-  const int tb = toolbox_on, mb = bar_on, ap = panel_on, mag = magnified, at = frame;
-  u32 next, size = D.stride * (u32)(D.kind == K_PACK ? D.h / 4 : D.h);
-  if (n < 2) return;
+static int next_event(struct Ev *e, int wait);
+static void animate_goto(int n) {
   hover_off();
-  frame_keep();
-  ready = mem_get((u32)n * sizeof(*ready));
-  toolbox_on = bar_on = panel_on = magnified = 0;
-  layout();
-  sys_pointer(PTR_NONE);
-  while (planes < 10 && D.plane[planes]) ++planes;
-  if (ready) sys_double(1);
-  next = sys_ticks();
-  while (!stop) {
-    struct Ev e;
-    const int f = from + i, held = frames[f].delay > 1 ? frames[f].delay * sys_hz() / 60 : MAX(sys_hz() / rate, 1);
-    if (!ready || !ready[i].bytes) {
-      const px *p = frame_peek(f);
-      const struct View *v = &view[0];
-      int y;
-      if (frames[f].pal) {
-        copy_mem(C.rgb, frames[f].pal, 1024);
-        colours_changed();
-        enc_palette(C.rgb, 256);
-      }
-      if (other || (frames[f].pal && (KIND_IS_RGB(D.kind) || P.rgb))) all_dirty();
-      other = 0;
-      for (y = v->py; y < P.h && v->r.y0 + y - v->py < v->r.y1; ++y) view_rows(v, y, p + y * P.w, 0, P.w);
-      if (P.w < D.w) box(P.w, 0, D.w, D.h, pens[PEN_DARK]);
-      if (P.h < D.h) box(0, P.h, P.w, D.h, pens[PEN_DARK]);
-      while ((int)(sys_ticks() - next) < 0) sys_frame();
-      if (frames[f].pal) sys_palette(C.rgb);
-      flush();
-      if (ready && store_new(&ready[i], size * (u32)planes + hold_size)) {
-        for (k = 0; k < planes; ++k) store_put(&ready[i], (u32)k * size, D.plane[k], size);
-        if (hold_size) store_put(&ready[i], size * (u32)planes, hold_at, hold_size);
-      }
-    } else {
-      u8 *const *to = sys_back() ? sys_back() : D.plane;
-      other = 1;
-      if (to != D.plane)
-        for (k = 0; k < planes; ++k) store_take(&ready[i], (u32)k * size, to[k], size);
-      while ((int)(sys_ticks() - next) < 0) sys_frame();
-      if (frames[f].pal) sys_palette(frames[f].pal);
-      if (to != D.plane) sys_flip();
-      else
-        for (k = 0; k < planes; ++k) store_take(&ready[i], (u32)k * size, to[k], size);
-    }
-    next = MAX((int)(next + (u32)held - sys_ticks()), 0) + sys_ticks();
-    while (!stop && sys_event(&e, 0)) {
-      if (e.type == EV_DOWN) stop = 1;
-      if (e.type != EV_KEY) continue;
-      if (e.key == KEY_LEFT) rate = MAX(rate * 3 / 4, 1);
-      else if (e.key == KEY_RIGHT) rate = MIN(rate * 4 / 3 + 1, 60);
-      else if (e.key == 'r') step = -step;
-      else if (e.key == ' ' || e.key == KEY_ESC) stop = 1;
-    }
-    i += step;
-    if (i < 0 || i >= n) {
-      if (how == 1) stop = 1;
-      if (how == 2) step = -step, i += step * 2;
-      i = (i + n) % n;
-    }
+  frame_go(n);
+  if (frames[frame].pal) show_palette();
+  apanel_draw();
+  if (!panel_on && nframes > 1) {
+    char b[40];
+    str_num(str_add(str_num(str_add(b, "Frame "), frame + 1), "/"), nframes);
+    info_text(b);
   }
-  sys_double(0);
-  if (frames[at].pal) copy_mem(C.rgb, frames[at].pal, 1024);
-  show_palette();
-  all_dirty();
-  if (ready && at >= from && at <= to && ready[at - from].bytes) { /* back to the frame from before, without calculating it again */
-    const struct View *v = &view[0];
-    const px *p = frame_peek(at);
-    int y;
-    for (y = v->py; y < P.h && v->r.y0 + y - v->py < v->r.y1; ++y) view_rows(v, y, p + y * P.w, 0, P.w);
-    if (P.w < D.w) box(P.w, 0, D.w, D.h, pens[PEN_DARK]);
-    if (P.h < D.h) box(0, P.h, P.w, D.h, pens[PEN_DARK]);
-    for (k = 0; k < planes; ++k) store_take(&ready[at - from], (u32)k * size, D.plane[k], size);
-    if (hold_size) store_take(&ready[at - from], size * (u32)planes, hold_at, hold_size);
-    dirty_none(&shown);
+}
+
+static void slide(struct Ev *e) { /* through the frames, with the mouse */
+  const int room = MAX(ap_slide.x1 - ap_slide.x0 - 4 * sx, 1);
+  while (e->type != EV_UP) {
+    const int n = CLAMP((e->x - ap_slide.x0 - 2 * sx) * nframes / room, 0, nframes - 1);
+    if (n != frame) animate_goto(n), refresh();
+    if (!next_event(e, 1)) break;
+    if (e->type == EV_KEY && e->key == KEY_ESC) break;
   }
-  if (ready)
-    for (k = 0; k < n; ++k) store_drop(&ready[k]);
-  mem_put(ready);
-  toolbox_on = tb, bar_on = mb, panel_on = ap, magnified = mag;
-  play_rate = rate;
+}
+
+static void pictures_save(const char *name, int kind, int from, int to) { /* name001.png and so on */
+  char full[PATH + 12];
+  const int at = frame, n = str_len(name);
+  const char *e = 0;
+  static int quality = 90;
+  int i, dot = n;
+  while (dot > 0 && name[dot - 1] != '.' && name[dot - 1] != '/' && name[dot - 1] != ':') --dot;
+  dot = dot > 0 && name[dot - 1] == '.' ? dot - 1 : n;
+  if (kind == FILE_JPEG && !ui_number("JPEG", "Quality", &quality, 1, 100)) return;
+  sys_pointer(PTR_BUSY);
+  for (i = from; i <= to && !e; ++i) {
+    char *p;
+    const int k = i - from + 1;
+    str_add(full, name);
+    p = full + dot;
+    if (k < 100) *p++ = '0';
+    if (k < 10) *p++ = '0';
+    str_add(str_num(p, k), name + dot);
+    frame_go(i);
+    if (kind == FILE_IFF) e = ilbm_save(full, P.base, P.w, P.h, P.rgb, D.kind == K_HAM6 ? AS_HAM6 : D.kind == K_HAM8 ? AS_HAM8 : AS_PAGE, 0);
+    else e = picture_save(full, P.base, P.w, P.h, P.rgb, kind, quality, 0);
+  }
+  note[0] = 0;
+  animate_goto(at);
   redraw_all();
+  report(e);
+}
+
+static void save_anim(void) {
+  static int format;
+  int from = play_from, to = play_to ? play_to : nframes;
+  static const char *const ends[] = {".nyxanim", ".nyxanim", ".anim", ".anim", ".anim", ".iff", ".png", ".jpg"};
+  const char *e = 0;
+  from = CLAMP(from, 1, nframes), to = CLAMP(to, from, nframes);
+  if (!req_save_anim(&format, &from, &to)) return;
+  if (!ui_file(format >= SA_IFF ? "Name of the Pictures" : "Save Animation", "Save", anim_name, 0, ends[format])) return;
+  frame_keep();
+  sys_pointer(PTR_BUSY);
+  if (format >= SA_IFF) {
+    pictures_save(anim_name, format == SA_IFF ? FILE_IFF : format == SA_PNG ? FILE_PNG : FILE_JPEG, from - 1, to - 1);
+    return;
+  }
+  if (format <= SA_NYX24) {
+    struct Reel r;
+    const struct Rect all = {0, 0, P.w, P.h};
+    e = frames_reel(&r, from - 1, to - 1, format == SA_NYX ? D.kind : K_RGB24, format == SA_NYX ? D.depth : 24, all, 0);
+    if (!e) {
+      r.rate = play_rate;
+      r.id = mode_now.id;
+      e = reel_save(&r, anim_name);
+      reel_free(&r);
+    }
+  } else e = anim_save(anim_name, from - 1, to - 1, format == SA_HAM8 && P.rgb ? AS_HAM8 : format == SA_HAM6 && P.rgb ? AS_HAM6 : AS_PAGE);
+  note[0] = 0;
+  bar_draw();
+  report(e);
+}
+
+static void palette_of_frame(int i, const u32 *pal) {
+  if (!frames[i].pal) frames[i].pal = mem_get(1024);
+  if (frames[i].pal) copy_mem(frames[i].pal, pal, 1024);
+}
+static void palettes_all(void) { /* every frame gets one, with the colours that it has now */
+  int i;
+  for (i = 0; i < nframes; ++i)
+    if (!frames[i].pal) palette_of_frame(i, C.rgb);
+}
+
+
+static struct Reel reel; /* from the last time: frames that are still the same need not be drawn again */
+
+static void play(int how, int back) { /* ROUND, ONCE or PINGPONG */
+  const int from = CLAMP(play_from - 1, 0, nframes - 1), to = play_to ? CLAMP(play_to - 1, from, nframes - 1) : nframes - 1, at = frame;
+  const u32 size = D.stride * (u32)(D.kind == K_PACK ? D.h / 4 : D.h);
+  struct Playing p = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  struct Reel now;
+  struct Store keep;
+  struct Rect r;
+  const char *e;
+  int k, kept, end, planes = 0;
+  if (to <= from) return;
+  hover_off();
+  refresh();
+  frame_keep();
+  sys_pointer(PTR_BUSY);
+  r.x0 = CLAMP(view[0].px, 0, MAX(P.w - D.w, 0)), r.y0 = CLAMP(view[0].py, 0, MAX(P.h - D.h, 0));
+  r.x1 = MIN(r.x0 + D.w, P.w), r.y1 = MIN(r.y0 + D.h, P.h);
+  e = frames_reel(&now, from, to, D.kind, D.depth, r, &reel);
+  if (e == no_memory && reel.n) {
+    reel_free(&reel);
+    e = frames_reel(&now, from, to, D.kind, D.depth, r, 0);
+  }
+  reel_free(&reel);
+  note[0] = 0;
+  bar_draw();
+  flush();
+  if (e) {
+    if (e == no_memory) ui_tell(e);
+    sys_pointer(PTR_CROSS);
+    return;
+  }
+  reel = now;
+  reel.rate = play_rate;
+  while (planes < 10 && D.plane[planes]) ++planes;
+  kept = store_new(&keep, size * (u32)planes); /* what the display shows now */
+  for (k = 0; k < planes && kept; ++k) store_put(&keep, (u32)k * size, D.plane[k], size);
+  sys_pointer(PTR_NONE);
+  p.how = how, p.step = back ? -1 : 1, p.rate = play_rate;
+  p.at = back ? to - from : 0;
+  p.cycling = cycling, p.colours = &C;
+  end = reel_play(&reel, &p);
+  play_rate = p.rate;
+  cycling = p.cycling;
+  for (k = 0; k < planes && kept; ++k) store_take(&keep, (u32)k * size, D.plane[k], size);
+  if (kept) store_drop(&keep);
+  else all_dirty();
+  show_palette();
+  flush();
+  if (reel_bytes(&reel) / 1024 > (mem_free(1) + mem_free(2)) / 4) reel_free(&reel); /* there is something better to do with the memory */
+  if (end < 0) ui_tell(no_memory);
+  else if (end) animate_goto(from + p.at); /* stopped: stay where it is */
+  else if (at != frame) animate_goto(at);
   sys_pointer(PTR_CROSS);
 }
 
@@ -1578,18 +1712,6 @@ static int prefs_load(struct Prefs *p) {
 }
 
 /* ---- commands ---- */
-
-static void animate_goto(int n) {
-  hover_off();
-  frame_go(n);
-  if (frames[frame].pal) show_palette();
-  apanel_draw();
-  if (!panel_on && nframes > 1) {
-    char b[40];
-    str_num(str_add(str_num(str_add(b, "Frame "), frame + 1), "/"), nframes);
-    info_text(b);
-  }
-}
 
 static void to_true_colour(int on) {
   const struct Colours keep = C;
@@ -1858,6 +1980,7 @@ static void do_move(int camera) {
   }
 }
 
+static int went = 1; /* with Go To */
 static void frames_done(void) {
   if (nframes > 1) panel_on = 1;
   note[0] = 0;
@@ -1906,6 +2029,20 @@ static void command(int c) {
     case C_SAVE_JPEG:
       if (ui_file("Save Picture", "Save", pic_name, 0, c == C_SAVE_PNG ? ".png" : ".jpg")) save_other(pic_name, P.base, P.w, P.h, 0);
       break;
+    case C_SAVE_PDF: {
+      static int paper;
+      int from = frame, to = frame, all = 0;
+      if (!req_pdf(&paper, nframes > 1 ? &all : 0)) break;
+      if (all) from = 0, to = nframes - 1;
+      if (!ui_file("Save PDF", "Save", pic_name, 0, ".pdf")) break;
+      sys_pointer(PTR_BUSY);
+      frame_keep();
+      report(pdf_save(pic_name, from, to, paper));
+      if (all) frame_go(frame);
+      note[0] = 0;
+      bar_draw();
+      break;
+    }
     case C_DELETE: {
       static char name[PATH];
       if (ui_file("Delete File", "Delete", name, 1, 0) && ui_ask("Delete this file for good?", "Delete", "Cancel") && !f_delete(name)) ui_tell("It cannot be deleted.");
@@ -2067,15 +2204,7 @@ static void command(int c) {
 
     case C_ALOAD:
     case C_AAPPEND: if (load_name(c == C_ALOAD ? "Load Animation" : "Append Animation", anim_name)) load_anim(anim_name, c == C_AAPPEND); break;
-    case C_ASAVE:
-      if (save_name("Save Animation", anim_name)) {
-        sys_pointer(PTR_BUSY);
-        frame_keep();
-        report(anim_save(anim_name, 0, nframes - 1, D.kind == K_HAM6 ? AS_HAM6 : D.kind == K_HAM8 || !P.rgb ? AS_HAM8 : ui_ask("True colour takes much space.\nSave exactly, or as HAM8?", "Exact", "HAM8") ? AS_PAGE : AS_HAM8));
-        note[0] = 0;
-        bar_draw();
-      }
-      break;
+    case C_ASAVE: save_anim(); break;
     case C_MOVE: do_move(0); break;
     case C_CAMERA: do_move(1); break;
     case C_MARK_S:
@@ -2099,14 +2228,48 @@ static void command(int c) {
       else frame_go(frame + 1);
       frames_done();
       break;
-    case C_COPYF:
-      n = frame;
-      if (nframes > 1 && ui_ask("Copy this frame to all others?", "Copy", "Cancel")) {
-        for (i = 0; i < nframes; ++i)
-          if (frames[i].s.bytes) store_put(&frames[i].s, 0, P.base, (u32)(P.w * P.h) * 4);
-        undo_clear();
-      }
+    case C_ADDN:
+      n = 1;
+      if (!ui_number("Add Frames", "Number", &n, 1, 9999)) break;
+      sys_pointer(PTR_BUSY);
+      if (!frames_insert(frame + 1, n)) ui_tell("There is not enough memory for so many frames.");
+      else frame_go(frame + 1);
+      frames_done();
       break;
+    case C_COPYF: {
+      int from = 1, to = nframes;
+      if (nframes < 2 || !req_span("Copy This Frame to", &from, &to)) break;
+      frame_keep();
+      for (i = from - 1; i < to; ++i) {
+        if (i != frame && frames[i].s.bytes) store_put(&frames[i].s, 0, P.base, (u32)(P.w * P.h) * 4);
+        if (frames[frame].pal) palette_of_frame(i, C.rgb);
+      }
+      undo_clear();
+      light_changed();
+      redraw_all();
+      break;
+    }
+    case C_TURNF: {
+      int from = 1, to = nframes;
+      if (nframes < 2 || !req_span("Turn the Order Round", &from, &to)) break;
+      frame_keep();
+      for (i = from - 1, n = to - 1; i < n; ++i, --n) {
+        const struct Frame t = frames[i];
+        frames[i] = frames[n], frames[n] = t;
+      }
+      frame_again();
+      undo_clear();
+      show_palette();
+      redraw_all();
+      break;
+    }
+    case C_DELR: {
+      int from = frame + 1, to = frame + 1;
+      if (nframes < 2 || !req_span("Delete Frames", &from, &to)) break;
+      frames_remove(from - 1, to - from + 1);
+      frames_done();
+      break;
+    }
     case C_DELF: frames_remove(frame, 1), frames_done(); break;
     case C_DELALL:
       if (nframes > 1 && ui_ask("Delete all other frames?", "Delete", "Cancel")) {
@@ -2124,23 +2287,45 @@ static void command(int c) {
       break;
     case C_OWN_PAL:
       if (nframes < 2) break;
-      for (i = 0; i < nframes; ++i)
-        if (!frames[i].pal && (frames[i].pal = mem_get(1024))) copy_mem(frames[i].pal, C.rgb, 1024);
+      palettes_all();
       bar_text("Every frame has its palette now");
       break;
-    case C_DELAY:
-      n = frames[frame].delay;
-      if (ui_number("Delay of This Frame", "1/60 sec", &n, 0, 9999)) frames[frame].delay = n;
+    case C_ONE_PAL:
+      if (nframes < 2) break;
+      for (i = 0; i < nframes; ++i) mem_put(frames[i].pal), frames[i].pal = 0;
+      bar_text("This palette is for all frames now");
       break;
+    case C_PAL_TO: {
+      int from = frame + 1, to = nframes;
+      if (nframes < 2 || !req_span("Copy This Palette to", &from, &to)) break;
+      palettes_all();
+      for (i = from - 1; i < to; ++i) palette_of_frame(i, C.rgb);
+      break;
+    }
+    case C_DELAY: {
+      int which = 0, rate = play_rate, from = 1, to = nframes;
+      n = frames[frame].delay > 1 ? frames[frame].delay : 60 / MAX(play_rate, 1);
+      if (!req_rate(&which, &rate, &n, &from, &to)) break;
+      if (!which) { /* the same for all */
+        play_rate = rate;
+        for (i = 0; i < nframes; ++i) frames[i].delay = 0;
+      } else if (which == 1) frames[frame].delay = n;
+      else
+        for (i = from - 1; i < to; ++i) frames[i].delay = n;
+      break;
+    }
     case C_ASET: req_anim(); break;
     case C_PANEL: panel_on = !panel_on, redraw_all(); break;
     case C_GOTO:
       n = frame + 1;
-      if (ui_number("Go To", "Frame", &n, 1, nframes)) animate_goto(n - 1);
+      if (ui_number("Go To", "Frame", &n, 1, nframes)) went = n, animate_goto(n - 1);
       break;
-    case C_PLAY: play(0, 0); break;
-    case C_ONCE: play(1, 0); break;
-    case C_PING: play(2, 0); break;
+    case C_AGAIN: animate_goto(MIN(went, nframes) - 1); break;
+    case C_PLAY: play(ROUND, 0); break;
+    case C_ONCE: play(ONCE, 0); break;
+    case C_PING: play(PINGPONG, 0); break;
+    case C_BACK: play(ROUND, 1); break;
+    case C_ONCE_B: play(ONCE, 1); break;
     case C_PREV: animate_goto(frame - 1); break;
     case C_NEXT: animate_goto(frame + 1); break;
     case C_FIRST: animate_goto(0); break;
@@ -2518,7 +2703,7 @@ static void key(const struct Ev *e) {
   static const struct { int k, c; } plainkeys[] = {
       {'j', C_SWAP}, {'S', C_SHOW}, {'?', C_ABOUT}, {'B', C_BRESTORE}, {'Z', C_STRETCH}, {'h', C_HALVE}, {'H', C_DOUBLE}, {'X', C_DOUBLEX}, {'Y', C_DOUBLEY},
       {'x', C_BFLIPX}, {'y', C_BFLIPY}, {'o', C_OUTLINE}, {'O', C_TRIM}, {'z', C_ROT90}, {'M', C_MOVE}, {'N', C_CAMERA}, {'3', C_GOTO}, {'4', C_PLAY}, {'5', C_ONCE},
-      {'6', C_PING}, {'1', C_PREV}, {'2', C_NEXT}, {'!', C_FIRST}, {'@', C_LAST}, {'"', C_LAST}, {'7', C_PREVC}, {'8', C_NEXTC}, {'p', C_MIXER}, {'P', C_ARRANGE},
+      {'6', C_PING}, {'$', C_BACK}, {'%', C_ONCE_B}, {'#', C_AGAIN}, {'1', C_PREV}, {'2', C_NEXT}, {'!', C_FIRST}, {'@', C_LAST}, {'"', C_LAST}, {'7', C_PREVC}, {'8', C_NEXTC}, {'p', C_MIXER}, {'P', C_ARRANGE},
       {KEY_TAB, C_CYCLE}, {'~', C_STENCIL}, {'`', C_STENCIL_ON}, {'l', C_LIGHT_ON}, {'|', C_COORDS}, {'u', C_UNDO}, {'U', C_REDO}, {'K', C_CLEAR}, {'m', C_MAGNIFY},
       {'>', C_ZOOMIN}, {'<', C_ZOOMOUT}, {'g', C_GRID}, {'G', C_GRID_HERE}, {'/', C_SYMMETRY}, {KEY_F1 + 8, C_BAR}, {KEY_F10, C_BARS},
       {'s', C_TOOL + T_DOT}, {'d', C_TOOL + T_FREE}, {'D', C_TOOL + T_FREE + NTOOLS}, {'v', C_TOOL + T_LINE}, {'q', C_TOOL + T_CURVE}, {'f', C_TOOL + T_FILL}, {'r', C_TOOL + T_RECT},
@@ -2803,8 +2988,9 @@ static void mouse(struct Ev *e) {
       }
       if (panel_on && inside(&apanel, e->x, e->y)) {
         int i;
-        for (i = 0; i < 8; ++i)
-          if (e->x >= ap_x[i] && e->x < ap_x[i + 1]) command(e->button ? (i >= 4 && i < 6 ? C_ASET : i == 6 ? C_SETF : C_GOTO) : ap_commands[i]);
+        for (i = 0; i < AP; ++i)
+          if (e->x >= ap_x[i] && e->x < ap_x[i + 1]) command(e->button ? ap_others[i] : ap_commands[i]);
+        if (!e->button && nframes > 1 && inside(&ap_slide, e->x, e->y)) slide(e);
         return;
       }
     }
@@ -2917,15 +3103,10 @@ void app_run(const char *file) {
   after_open();
   sys_pointer(PTR_CROSS);
   if (file && *file) {
-    int n;
-    u8 *d = file_read(file, &n);
-    const int anim = d && n > 12 && d[0] == 'F' && d[8] == 'A' && d[9] == 'N';
-    mem_put(d);
+    const int anim = anim_kind(file) != 0;
+    if (str_len(file) < PATH) str_add(anim ? anim_name : pic_name, file);
     if (anim) load_anim(file, 0);
-    else {
-      if (str_len(file) < PATH) str_add(pic_name, file);
-      load_picture(file);
-    }
+    else load_picture(file);
     sys_pointer(PTR_CROSS);
   } else if (!have) command(C_FORMAT);
   while (!quit) {
@@ -2953,6 +3134,7 @@ void app_run(const char *file) {
     }
     refresh();
   }
+  reel_free(&reel);
   tool_end();
   frames_reset();
   cels_free();

@@ -33,7 +33,12 @@ void req_animbrush(void), req_light(void), req_persp(void), req_effects(void), r
 int req_font(void);
 int req_size(const char *title, int *w, int *h, int max_w, int max_h);
 void req_about(void);
-extern int play_rate, play_from, play_to;
+extern int play_from, play_to;
+int req_span(const char *title, int *from, int *to);
+enum { SA_NYX, SA_NYX24, SA_ANIM, SA_HAM8, SA_HAM6, SA_IFF, SA_PNG, SA_JPEG };
+int req_save_anim(int *format, int *from, int *to);
+int req_rate(int *which, int *rate, int *delay, int *from, int *to);
+int req_pdf(int *paper, int *all);
 extern char font_name[40];
 extern int font_size;
 

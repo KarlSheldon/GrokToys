@@ -1086,6 +1086,7 @@ class Machine : public Bus {
   bool is_dma32_accessible(uint32_t addr);
   // Host memory behind n bytes of plain RAM, or null when they are not all in one RAM area.
   uint8_t* ram_span(uint32_t addr, size_t n);
+  bool ram_copy(uint32_t addr, uint8_t* data, size_t n, bool to_amiga);
   void scsi_disk_transfer(int unit, uint32_t io);
   PcShare pc_share_;
   uint16_t pc_share_high_ = 0;  // of an address that is being written

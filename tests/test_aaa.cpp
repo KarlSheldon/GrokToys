@@ -146,6 +146,7 @@ static void test_disk_patch() {
     expect(icon == a500::aaa_boing_demo_icon() && be32(icon, 0) == 0xE3100001u, "with its icon");
     const auto paint = v.read(v.find("NyxPaint")), paint_icon = v.read(v.find("NyxPaint.info"));
     expect(paint == a500::nyx_paint() && be32(paint, 0) == 0x3F3u, "NyxPaint is on the disk");
+    expect(v.read(v.find("NyxPlay")) == a500::nyx_play() && v.read(v.find("NyxPlay.info")) == a500::nyx_play_icon(), "NyxPlay is on the disk");
     expect(paint_icon == a500::nyx_paint_icon() && be32(paint_icon, 0) == 0xE3100001u, "NyxPaint has an icon");
   }
   {
@@ -197,8 +198,8 @@ static void test_disk_patch() {
     v.commit();
   }
   const auto older = a500::patch_workbench_disk_for_aaa(hdf);
-  expect(older.applied && older.added == std::vector<std::string>{"AAABoing", "AAABoing.info", "NyxPaint", "NyxPaint.info"},
-         "a disk that was already set up gets the demo and NyxPaint");
+  expect(older.applied && older.added == std::vector<std::string>{"AAABoing", "AAABoing.info", "NyxPaint", "NyxPaint.info", "NyxPlay", "NyxPlay.info"},
+         "a disk that was already set up gets the demo, NyxPaint and NyxPlay");
   {
     a500::FfsVolume v(hdf, 0);
     v.replace_file(v.find("NyxPaint"), bytes("mine"), {});
@@ -222,6 +223,24 @@ static void test_disk_patch() {
     expect(std::string(mount.begin(), mount.end()).find("L:pc-handler") != std::string::npos, "and its mount file names it");
   }
   expect(!a500::patch_workbench_disk_for_aaa(hdf).applied, "only once");
+  expect(!a500::add_pc_share_to_disk(hdf).applied, "nor for another Amiga model");
+
+  // The other models get PC: and nothing else.
+  a500::create_hdf(hdf, 20, true, true, "WB31");
+  expect(!a500::add_pc_share_to_disk(hdf).workbench, "a disk without Workbench is left alone");
+  {
+    a500::FfsVolume v(hdf, 0);
+    v.add_file("S/Startup-Sequence", bytes("x"), 0, {});
+    v.add_file("L/Port-Handler", bytes("x"), 0, {});
+    v.add_file("Devs/DOSDrivers/PIPE", bytes("x"), 0, {});
+    v.commit();
+  }
+  const auto other = a500::add_pc_share_to_disk(hdf);
+  expect(other.applied && other.added == std::vector<std::string>{"L/pc-handler", "Devs/DOSDrivers/PC"}, "another Amiga model gets PC: too");
+  {
+    a500::FfsVolume v(hdf, 0);
+    expect(!v.find("NyxPaint") && !v.find("S/AAA-FirstLaunch"), "and only that");
+  }
 
   // An unvalidated volume (bitmap flag clear) must wait, without any write.
   a500::create_hdf(hdf, 20, true, true, "WB31");

@@ -29,9 +29,18 @@ struct Amiga {
   a500::PcShare share;
   uint32_t error = 0, locks = 0;
 
-  explicit Amiga(const fs::path& dir) {
+  // on_card: memory that the emulator has in no one piece, so everything goes through copies
+  explicit Amiga(const fs::path& dir, bool on_card = false) {
     const auto s = dir.u8string();
-    share.configure(std::string(s.begin(), s.end()), [this](uint32_t a, size_t n) -> uint8_t* { return a >= kBase && a - kBase <= mem.size() && n <= mem.size() - (a - kBase) ? &mem[a - kBase] : nullptr; });
+    const auto at = [this](uint32_t a, size_t n) -> uint8_t* { return a >= kBase && a - kBase <= mem.size() && n <= mem.size() - (a - kBase) ? &mem[a - kBase] : nullptr; };
+    const auto copy = [at](uint32_t a, uint8_t* data, size_t n, bool to_amiga) {
+      uint8_t* p = at(a, n);
+      if (p && to_amiga) std::copy_n(data, n, p);
+      else if (p) std::copy_n(p, n, data);
+      return p != nullptr;
+    };
+    if (on_card) share.configure(std::string(s.begin(), s.end()), [](uint32_t, size_t) -> uint8_t* { return nullptr; }, copy);
+    else share.configure(std::string(s.begin(), s.end()), at);
     call_start();
   }
   void call_start() {
@@ -91,14 +100,15 @@ std::string text(const fs::path& p) {
 int main() {
   const fs::path top = fs::temp_directory_path() / ("pc_share_test_" + std::to_string(std::random_device{}()));
   const fs::path root = top / "shared";
-  fs::create_directories(root / "Drawer" / "Inner");
-  std::ofstream(top / "secret.txt") << "secret";
-  std::ofstream(root / "Hello.txt", std::ios::binary) << "hello from the PC";
-  std::ofstream(root / fs::path(u"\u00DCn\u00EF.txt")) << "latin";
-  std::ofstream(root / fs::path(u"\u65E5\u672C.txt")) << "kanji";
-  std::ofstream(root / (std::string(150, 'n') + ".jpeg")) << "long";
-  {
-    Amiga a(root);
+  for (const bool on_card : {true, false}) {
+    fs::remove_all(top);
+    fs::create_directories(root / "Drawer" / "Inner");
+    std::ofstream(top / "secret.txt") << "secret";
+    std::ofstream(root / "Hello.txt", std::ios::binary) << "hello from the PC";
+    std::ofstream(root / fs::path(u"\u00DCn\u00EF.txt")) << "latin";
+    std::ofstream(root / fs::path(u"\u65E5\u672C.txt")) << "kanji";
+    std::ofstream(root / (std::string(150, 'n') + ".jpeg")) << "long";
+    Amiga a(root, on_card);
     expect(a.share.on(), "the folder is shared");
 
     // Names and drawers
@@ -182,9 +192,9 @@ int main() {
     expect(!a.packet(23, l, Amiga::kFib >> 2) && a.error == 211, "no lock outlives a restart");
     expect(a.lock("HELLO.TXT", 0, kExclusive) != 0, "and nothing is in use any more");
   }
-  {
+  for (const bool on_card : {true, false}) {
     // Nonsense must not get out of the folder, nor bring the emulator down.
-    Amiga a(root);
+    Amiga a(root, on_card);
     std::mt19937 rng(5);
     const uint32_t types[] = {7, 8, 15, 16, 17, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 34, 40, 'R', 'W', 1004, 1005, 1006, 1007, 1008, 1022, 1026, 1027, 1030, 1031, 1034};
     const char* parts[] = {"Drawer", "a", "b", "..", ".", "", "/", ":", "\\", "con", "x.png", "PC", " ", "Inner"};

@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "host.h"
+#include "reel.h"
 
 static int fails, checks;
 #define CHECK(c, ...) \
@@ -680,6 +681,230 @@ static void pictures(void) { /* PNG and JPEG */
   }
 }
 
+/* ---- animations as the display needs them ---- */
+
+static void frame_paint(int i, int kind) { /* something that moves, over noise that stays */
+  int x, y;
+  for (y = 0; y < P.h; ++y)
+    for (x = 0; x < P.w; ++x) {
+      const int dx = x - 20 - i * 7, dy = y - 30 - i % 5, in = dx * dx + dy * dy < 200;
+      u32 v = (u32)(x * 7 ^ y * 13) & 255;
+      if (kind && y > P.h / 2) v = (u32)(x + i) & 255;
+      if (P.rgb) P.work[y * P.w + x] = in ? 0xFF8000u + (u32)i : v * 0x10203u & RGB_MASK;
+      else P.work[y * P.w + x] = in ? 2u % (u32)ncol : v % (u32)ncol;
+    }
+  copy_mem(P.base, P.work, (u32)(P.w * P.h) * 4);
+}
+
+static u8 *shown_as(const struct Reel *r, int i, u32 bytes) { /* frame i drawn without any other */
+  u8 *b = mem_get(bytes);
+  struct Reel one;
+  const struct Rect all = {0, 0, P.w, P.h};
+  const char *e = frames_reel(&one, i, i, r->kind, r->depth, all, 0);
+  u8 *plane[10];
+  int on = -1;
+  CHECK(!e && one.n == 1, "one frame: %s", e ? e : "");
+  reel_planes(&one, b, plane);
+  CHECK(reel_to(&one, plane, one.stride, one.rows, (int)one.stride / 4, &on, 0), "one frame");
+  reel_free(&one);
+  return b;
+}
+
+static void reel_same(struct Reel *r, const char *what) { /* any way through the frames leads to the same pictures */
+  const u32 bytes = r->stride * (u32)r->rows * (u32)r->planes;
+  u8 *b[2], *plane[10];
+  int on[2] = {-1, -1}, i, k, f = 0;
+  static const int jumps[] = {5, 0, 1, 11, 3, 10, 2, 9, 0, 7};
+  b[0] = mem_get(bytes), b[1] = mem_get(bytes);
+  for (i = 0; i < r->n * 5 + COUNT(jumps); ++i) {
+    u8 *want;
+    k = i & 1;
+    f = i < r->n * 2 ? i % r->n : i < r->n * 4 ? (r->n * 4 - 1 - i) % r->n : i < r->n * 5 ? (i * 3) % r->n : jumps[i - r->n * 5] % r->n;
+    reel_planes(r, b[k], plane);
+    CHECK(reel_to(r, plane, r->stride, r->rows, (int)r->stride / 4, &on[k], f) && on[k] == f, "%s: to frame %d", what, f);
+    want = shown_as(r, f, bytes);
+    CHECK(!memcmp(want, b[k], bytes), "%s: frame %d of %d at step %d", what, f, r->n, i);
+    mem_put(want);
+  }
+  mem_put(b[0]);
+  mem_put(b[1]);
+}
+
+static int play_events(struct Ev *e) { /* presses some keys, then Escape */
+  static const int keys[] = {'2', '2', '1', '@', '!', ' ', 'r', 's', KEY_LEFT, KEY_RIGHT, '$', '6', '4', KEY_TAB, KEY_TAB, ' ', 's', 's', ' ', KEY_ESC};
+  static int i, t;
+  memset(e, 0, sizeof(*e));
+  e->type = EV_TICK;
+  if (++t % 9) return 1;
+  e->type = EV_KEY;
+  e->key = keys[i++ % COUNT(keys)];
+  return 1;
+}
+
+static void reels(void) {
+  char name[300];
+  static const struct { int kind, depth, rgb; const char *name; } k[] = {{K_PLANAR, 5, 0, "planar"}, {K_PLANAR, 8, 1, "dithered"}, {K_EHB, 6, 0, "EHB"}, {K_HAM6, 6, 1, "HAM6"}, {K_HAM8, 8, 1, "HAM8"}, {K_HAM10, 10, 1, "HAM10"},
+                                                                       {K_CHUNKY, 8, 0, "chunky"}, {K_RGB16, 16, 1, "16 bit"}, {K_RGB24, 24, 1, "24 bit"}, {K_RGB24, 24, 0, "24 bit, palette"}, {K_PACK, 8, 0, "PACKLUT"}};
+  struct Mode m[20];
+  const int nm = sys_modes(m, 20);
+  const struct Rect all = {0, 0, 150, 90};
+  int i, j, n;
+  sprintf(name, "%s/t.nyxanim", dir);
+  for (i = 0; i < COUNT(k); ++i)
+    for (n = 1; n < 13; n += n == 1 ? 1 : n == 2 ? 1 : 9) { /* 1, 2, 3, 12 */
+      struct Reel r, l, again;
+      const long before = host_memory;
+      u32 sums[12], now, pal1;
+      const char *e;
+      setup(150, 90, k[i].rgb, k[i].kind == K_EHB ? 64 : k[i].kind == K_PLANAR ? 1 << k[i].depth : k[i].kind == K_HAM6 ? 16 : k[i].kind == K_HAM8 ? 64 : 256);
+      host_limit = 1L << 40;
+      for (j = 0; j < nm && !(m[j].kind == k[i].kind && m[j].depth >= k[i].depth && (k[i].depth != 5 || m[j].h == 256)); ++j) {}
+      CHECK(j < nm && sys_open(&m[j], m[j].w, m[j].h, k[i].depth) && enc_open(), "display");
+      colours_changed();
+      enc_palette(C.rgb, 256);
+      frames_set(n);
+      for (j = 0; j < n; ++j) frame_go(j), frame_paint(j, i & 1);
+      if (n > 3 && !k[i].rgb) {
+        for (j = 0; j < n; ++j) frames[j].pal = mem_get(1024), copy_mem(frames[j].pal, C.rgb, 1024), frames[j].pal[3] = j < 5 ? 0x654321 : 0x123456;
+      }
+      frame_keep();
+      frame_go(0);
+      for (j = 0; j < n; ++j) frame_go(j), sums[j] = sum();
+      frame_go(0);
+      e = frames_reel(&r, 0, n - 1, k[i].kind, k[i].depth, all, 0);
+      CHECK(!e && r.n == n, "%s: %s", k[i].name, e ? e : "");
+      reel_same(&r, k[i].name);
+      pal1 = reel_palette(&r, n - 1)[3];
+      if (n == 12 && !k[i].rgb) CHECK(reel_palette(&r, 4)[3] != 0x123456 && reel_palette(&r, 5)[3] == 0x123456 && reel_palette(&r, 11)[3] == 0x123456 && !r.rec[7].pal, "%s: palettes", k[i].name);
+      /* changed a little, with the frames from before */
+      if (n == 12) {
+        frame_go(4);
+        frame_paint(9, 0);
+        frame_keep();
+        e = frames_reel(&again, 0, n - 1, k[i].kind, k[i].depth, all, &r);
+        CHECK(!e, "%s: again", k[i].name);
+        reel_same(&again, k[i].name);
+        reel_free(&again);
+        frames_insert(3, 2);
+        frame_keep();
+        e = frames_reel(&again, 0, nframes - 1, k[i].kind, k[i].depth, all, &r);
+        CHECK(!e, "%s: again, more", k[i].name);
+        reel_same(&again, k[i].name);
+        reel_free(&again);
+      }
+      r.rate = 17;
+      if (n > 2) r.rec[1].hold = 99;
+      e = reel_save(&r, name);
+      CHECK(!e, "%s: %s", k[i].name, e ? e : "");
+      { /* with much and with little memory */
+        int low;
+        for (low = 1; low >= 0; --low) {
+          const long limit = host_limit;
+          if (low) host_limit = host_memory + (long)r.most + 1024 * 4 + (long)(n + 2) * 100 + 400;
+          e = reel_load(&l, name);
+          CHECK(!e, "%s: %s", k[i].name, e ? e : "");
+          CHECK(!low || n < 3 || l.file, "%s: all in memory", k[i].name);
+          host_limit = limit;
+          if (e) continue;
+          CHECK(l.n == n && l.rate == 17 && l.kind == r.kind && l.w == 150 && l.h == 90 && (n < 3 || l.rec[1].hold == 99) && reel_palette(&l, n - 1)[3] == pal1, "%s: head", k[i].name);
+          if (n < 12) reel_same(&l, k[i].name);
+          CHECK(reel_mode(&l, m, nm) >= 0 && m[reel_mode(&l, m, nm)].kind == l.kind, "%s: mode", k[i].name);
+          if (!low) {
+            struct Playing p;
+            memset(&p, 0, sizeof(p));
+            p.how = ONCE, p.step = 1, p.rate = 25;
+            CHECK(reel_play(&l, &p) == 0 && p.at == n - 1, "%s: played once, at %d", k[i].name, p.at);
+            p.how = ROUND, p.keys = 1, p.colours = &C;
+            host_events = play_events;
+            CHECK(reel_play(&l, &p) == KEY_ESC, "%s: played", k[i].name);
+            host_events = 0;
+          }
+          if (!low && (!k[i].rgb || k[i].kind == K_RGB24)) { /* back to frames, and nothing has changed */
+            const int given = P.rgb;
+            struct Image im;
+            e = reel_first(&l, &im);
+            CHECK(!e && im.w == 150 && im.h == 90 && im.rgb == KIND_IS_RGB(k[i].kind), "%s: first", k[i].name);
+            mem_put(im.p);
+            frames_reset();
+            page_new(150, 90, im.rgb);
+            e = reel_frames(&l, 0);
+            CHECK(!e && nframes == n, "%s: %d frames", k[i].name, nframes);
+            for (j = 0; j < n && given == im.rgb && n < 12 && l.kind != K_PACK; ++j) {
+              frame_go(j);
+              now = sum();
+              CHECK(now == sums[j], "%s: pixels of frame %d", k[i].name, j);
+            }
+            CHECK(n < 3 || frames[1].delay == 99, "delay");
+            page_new(150, 90, k[i].rgb);
+          }
+          reel_free(&l);
+        }
+      }
+      reel_free(&r);
+      frames_reset();
+      enc_close();
+      sys_close();
+      page_free();
+      (void)before;
+    }
+}
+
+static void anims(void) { /* IFF ANIM: what the player shows is what the program has */
+  char name[300];
+  int t;
+  sprintf(name, "%s/t2.anim", dir);
+  for (t = 0; t < 6; ++t) {
+    static const struct { int n, rgb, as, kind; } k[] = {{32, 0, AS_PAGE, K_PLANAR}, {256, 0, AS_PAGE, K_PLANAR}, {64, 1, AS_HAM8, K_HAM8}, {16, 1, AS_HAM6, K_HAM6}, {256, 1, AS_PAGE, K_RGB24}, {4, 0, AS_PAGE, K_PLANAR}};
+    struct Reel r;
+    u32 sums[9];
+    int i;
+    const char *e;
+    setup(100, 60, k[t].rgb, k[t].n);
+    frames_set(9);
+    for (i = 0; i < 9; ++i) frame_go(i), frame_paint(i, 1);
+    if (t == 1)
+      for (i = 0; i < 9; ++i) frames[i].pal = mem_get(1024), copy_mem(frames[i].pal, C.rgb, 1024), frames[i].pal[7] = (u32)i;
+    play_rate = 12;
+    frames[3].delay = 20;
+    for (i = 0; i < 9; ++i) frame_go(i), sums[i] = sum();
+    frame_go(0);
+    frame_keep();
+    e = anim_save(name, 0, 8, k[t].as);
+    CHECK(!e, "%s", e ? e : "");
+    e = anim_reel(name, &r);
+    CHECK(!e, "reel: %s", e ? e : "");
+    if (e) continue;
+    CHECK(r.n == 9 && r.kind == k[t].kind && r.rate == 12 && r.rec[3].hold == 20 && !r.rec[2].hold, "ANIM %d: %d frames, kind %d, rate %d, %d", t, r.n, r.kind, r.rate, r.rec[3].hold);
+    if (t != 2 && t != 3) {
+      if (t == 4) D.kind = K_RGB24;
+      for (i = 0; i < 9; ++i) CHECK(t != 1 || reel_palette(&r, i)[7] == (u32)i, "palette %d", i);
+      reel_same(&r, "ANIM");
+    }
+    reel_free(&r);
+    frames_reset();
+    play_rate = 3;
+    e = anim_load(name, 0);
+    CHECK(!e && nframes == 9 && play_rate == 12 && frames[3].delay == 20 && !frames[2].delay, "ANIM %d: %s, %d, rate %d", t, e ? e : "", nframes, play_rate);
+    for (i = 0; i < 9 && t != 2 && t != 3; ++i) {
+      frame_go(i);
+      CHECK(sum() == sums[i], "ANIM %d: frame %d", t, i);
+    }
+    e = anim_load(name, 1);
+    CHECK(!e && nframes == 18 && frame == 9, "append: %d at %d", nframes, frame);
+    for (i = 0; i < 9 && t != 2 && t != 3; ++i) {
+      int x, same = 1;
+      const px *p;
+      frame_go(i);
+      p = frame_peek(i + 9);
+      for (x = 0; x < P.w * P.h && same; ++x) same = P.rgb ? p[x] == P.base[x] : C.rgb[p[x]] == C.rgb[P.base[x]];
+      CHECK(same || t == 1, "append %d: frame %d", t, i);
+    }
+    frames_reset();
+    e = pdf_save(name, 0, 0, t % 3);
+    CHECK(!e, "PDF %s", e ? e : "");
+  }
+}
+
 static void moves(void) {
   int i, k;
   u32 blank;
@@ -762,7 +987,7 @@ static u32 clock_ms(void) {
 int main(int argc, char **argv) { /* test DIRECTORY [NAME...] */
   static const struct { const char *name; void (*f)(void); } all[] = {
       {"maths", maths}, {"planar", planar}, {"displays", displays}, {"undo", steps}, {"shapes", shapes}, {"fills", fills},
-      {"modes", modes}, {"brushes", brushes}, {"moves", moves}, {"memory", little_memory}, {"files", files}, {"pictures", pictures}};
+      {"modes", modes}, {"brushes", brushes}, {"moves", moves}, {"reels", reels}, {"anims", anims}, {"memory", little_memory}, {"files", files}, {"pictures", pictures}};
   int i, k;
   dir = argc > 1 ? argv[1] : ".";
   for (i = 0; i < COUNT(all); ++i) {

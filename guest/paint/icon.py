@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the Workbench icon of NyxPaint: icon.py OUTPUT. Four colours: grey, black, white, blue."""
+"""Draw the Workbench icon of NyxPaint or of NyxPlay: icon.py OUTPUT [play]. Four colours: grey, black, white, blue."""
 import struct
 import sys
 
@@ -47,6 +47,25 @@ def image(selected):
     return rows
 
 
+def film(selected):
+    """A strip of film, and the sign for play on it."""
+    rows = [[0] * W for _ in range(H)]
+    for y in range(1, 29):
+        for x in range(2, 58):
+            edge = y in (1, 28) or x in (2, 57)
+            hole = y in (4, 5, 24, 25) and x % 7 in (3, 4, 5, 6) and 4 < x < 56
+            rows[y][x] = 2 if hole else 1 if edge or y < 8 or y > 21 else 3
+    for y in range(9, 21):
+        for x in range(4, 56):
+            if x in (17, 42):
+                rows[y][x] = 1
+    for y in range(6, 24):
+        d = 9 - abs(y - 14.5)
+        for x in range(22, 22 + int(d * 2.4)):
+            rows[y][x] = 1 if x > 20 + int(d * 2.4) - 2 or x < 24 else (0 if selected else 2)
+    return rows
+
+
 def planes(rows):
     out = bytearray()
     for bit in (0, 1):
@@ -63,8 +82,10 @@ gadget = struct.pack(">I4h3H5IHI", 0, 0, 0, W, H, 6, 3, 1, 1, 1, 0, 0, 0, 0, 1) 
 disk_object = struct.pack(">HH", 0xE310, 1) + gadget
 disk_object += struct.pack(">BBIIIIIII", 3, 0, 0, 1, 0x80000000, 0x80000000, 0, 0, 16384)  # a tool
 head = struct.pack(">5hIBBI", 0, 0, W, H, 2, 1, 3, 0, 0)
-tooltypes = [b"(GrokToys paint program for ECS, AGA and AAA/Nyx)"]
-data = disk_object + head + planes(image(False)) + head + planes(image(True))
+player = sys.argv[2:] == ["play"]
+picture = film if player else image
+tooltypes = [b"(GrokToys player for animations and pictures)" if player else b"(GrokToys paint program for ECS, AGA and AAA/Nyx)"]
+data = disk_object + head + planes(picture(False)) + head + planes(picture(True))
 data += struct.pack(">I", (len(tooltypes) + 1) * 4)
 for t in tooltypes:
     data += struct.pack(">I", len(t) + 1) + t + b"\0"

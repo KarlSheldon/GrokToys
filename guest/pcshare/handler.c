@@ -11,7 +11,7 @@ extern u32 lib_call(void *base, int offset, const u32 *regs);
 #define REG ((volatile u32 *)0x00D8F0D0)
 #define MAGIC 0x4E795043
 
-static const char version[] __attribute__((used)) = "$VER: pc-handler 1.0 (2.1.2027)";
+static const char version[] __attribute__((used)) = "$VER: pc-handler 1.1 (2.1.2027)";
 static struct { u32 packet, spare, freed, volume, port; } volatile control;
 
 void *memset(void *p, int c, u32 n) { /* the compiler asks for it */

@@ -1,5 +1,6 @@
 /* ILBM and ANIM files. Everything that is read is checked: a file can be cut short or plain wrong. */
 #include "files.h"
+#include "reel.h"
 
 #define ID(a, b, c, d) ((u32)(a) << 24 | (u32)(b) << 16 | (u32)(c) << 8 | (u32)(d))
 #define FORM ID('F', 'O', 'R', 'M')
@@ -159,7 +160,7 @@ static void row_to_planes(const px *s, int w, int depth, int row, u8 *out) {
   }
 }
 
-static void planes_to_row(const u8 *const *pl, int w, int depth, px *out) {
+void planes_to_row(const u8 *const *pl, int w, int depth, px *out) {
   static u32 nib[8][16]; /* four bytes, in the order of memory, with bit k where the nibble has a bit */
   static u32 val[4][MAXW / 4 + 4];
   static const u8 zero[MAXW / 8 + 8];
@@ -243,6 +244,7 @@ struct Chunks { /* where things are in a FORM ILBM */
   u32 body_n, dlta_n, camg;
   int has_camg, grab_x, grab_y, has_grab;
   const u8 *nyxa;
+  int rate; /* frames in a second, or 0 */
 };
 
 static void read_chunks(const u8 *d, u32 n, struct Chunks *k, struct Image *im) {
@@ -250,7 +252,7 @@ static void read_chunks(const u8 *d, u32 n, struct Chunks *k, struct Image *im) 
   int i, nr = 0, ncrng = 0, ndrng = 0;
   k->bmhd = k->body = k->dlta = k->anhd = k->nyxa = 0;
   k->body_n = k->dlta_n = 0;
-  k->has_grab = k->has_camg = 0;
+  k->has_grab = k->has_camg = k->rate = 0;
   while (at + 8 <= n) {
     const u32 id = r32(d + at), have = n - at - 8;
     const u8 *p = d + at + 8;
@@ -311,6 +313,7 @@ static void read_chunks(const u8 *d, u32 n, struct Chunks *k, struct Image *im) 
       else for (i = 0; i < BEADS; ++i) r->fade[i] = -1;
       im->has_ranges = 1;
     } else if (id == NYXA && len >= 4) k->nyxa = p;
+    else if (id == DPAN && len >= 5) k->rate = p[4];
     else if (id == ANHD && len >= 24) k->anhd = p;
     else if (id == DLTA) k->dlta = p, k->dlta_n = len;
     else if (id == BODY) k->body = p, k->body_n = len;
@@ -782,7 +785,7 @@ static void delta5(struct Out *o, const struct Planes *a, const struct Planes *b
 
 /* ---- frames in and out ---- */
 
-struct Reader { u8 *d; u32 n, at; struct Planes b[2]; struct Image im; int turn, started, ham, count, delay; };
+struct Reader { u8 *d; u32 n, at; struct Planes b[2]; struct Image im; int turn, started, ham, count, delay, shown, rate, twice, n_read, raw; };
 
 static void reader_end(struct Reader *r) {
   mem_put(r->b[0].p);
@@ -826,6 +829,7 @@ static int reader_next(struct Reader *r, const char **e, struct Chunks *k) {
     copy_mem(r->b[1].p, r->b[0].p, (u32)r->b[0].row * (u32)r->im.h * (u32)r->im.depth);
     r->started = 1;
     r->turn = 1;
+    r->shown = 0;
     return 1;
   }
   if (!k->anhd) return 0;
@@ -833,6 +837,7 @@ static int reader_next(struct Reader *r, const char **e, struct Chunks *k) {
     const int op = k->anhd[0], from = k->anhd[18];
     const u32 bits = r32(k->anhd + 20);
     struct Planes *b = &r->b[from == 1 ? r->turn ^ 1 : r->turn];
+    r->shown = from == 1 ? r->turn ^ 1 : r->turn;
     if (k->body && !op) {
       mem_put(r->im.p);
       r->im.p = 0;
@@ -856,7 +861,7 @@ static int reader_next(struct Reader *r, const char **e, struct Chunks *k) {
         return 0;
       }
       if (r->im.has_colours) image_kind(k, &r->im);
-      for (y = 0; y < r->im.h; ++y) {
+      for (y = 0; y < r->im.h && !r->raw; ++y) { /* to pixels */
         const u8 *pl[32];
         px *to = r->im.p + y * r->im.w;
         for (i = 0; i < r->im.depth; ++i) pl[i] = plane_row(b, i, y);
@@ -886,66 +891,185 @@ static const char *reader_open(struct Reader *r, const char *name) {
   return 0;
 }
 
-static int same_frame(int a, int b) {
-  px *k = mem_get((u32)(P.w * P.h) * 4);
-  const px *q;
-  int i, same = 1;
-  if (!k) return 0;
-  copy_mem(k, frame_peek(a), (u32)(P.w * P.h) * 4);
-  q = frame_peek(b);
-  for (i = 0; i < P.w * P.h && same; ++i) same = k[i] == q[i];
-  mem_put(k);
-  return same;
-}
-
-/* The page has the size and format of the file already; the program sees to that with ilbm_load. */
-const char *anim_load(const char *name, int append) {
-  static struct Reader r;
-  struct Chunks k;
-  const char *e = reader_open(&r, name);
-  int first = 1, n = 0, x, y, from = nframes;
-  u32 pal[256];
-  if (!e && append) frame_go(nframes - 1);
-  while (!e && reader_next(&r, &e, &k)) {
-    if (first && !append) from = 0;
-    else if (!frames_insert(nframes, 1)) {
-      e = "The memory is full. Only the first part has been loaded.";
-      break;
-    } else frame_go(nframes - 1);
-    for (y = 0; y < P.h; ++y)
-      for (x = 0; x < P.w; ++x) {
-        px c = x < r.im.w && y < r.im.h ? r.im.p[y * r.im.w + x] & RGB_MASK : bg;
-        if (x < r.im.w && y < r.im.h && r.im.rgb != P.rgb) c = P.rgb ? r.im.c.rgb[c & 255] : (px)nearest(c);
-        P.work[y * P.w + x] = P.base[y * P.w + x] = c;
+/* One more frame, in the order of the file. The page has the size and format already. */
+const char *frame_take(struct Incoming *in, const struct Image *im, int delay) {
+  const int first = !in->n;
+  int x, y;
+  if (first) {
+    in->from = in->append ? nframes : 0;
+    if (in->append) frame_go(nframes - 1);
+  }
+  if (!first || in->append) {
+    if (!frames_insert(nframes, 1)) return "The memory is full. Only the first part has been loaded.";
+    frame_go(nframes - 1);
+  }
+  if (im->has_colours && !P.rgb && !in->append) { /* only a new palette is worth keeping */
+    int diff = 0;
+    for (x = 0; x < 256; ++x) {
+      if (in->seen && in->pal[x] != im->c.rgb[x]) diff = 1;
+      in->pal[x] = im->c.rgb[x];
+    }
+    if (diff) {
+      for (x = 0; x < nframes; ++x)
+        if (!frames[x].pal) {
+          frames[x].pal = mem_get(1024);
+          if (frames[x].pal) copy_mem(frames[x].pal, C.rgb, 1024);
+        }
+    }
+    if (frames[frame].pal) copy_mem(frames[frame].pal, in->pal, 1024);
+    if (diff || !in->seen) {
+      copy_mem(C.rgb, in->pal, 1024);
+      colours_changed();
+    }
+    in->seen = 1;
+  }
+  for (y = 0; y < P.h; ++y) {
+    px *work = P.work + y * P.w, *base = P.base + y * P.w;
+    const int n = y < im->h ? MIN(P.w, im->w) : 0;
+    const px *s = im->p + y * im->w;
+    if (im->rgb == P.rgb && (P.rgb || !in->append))
+      for (x = n; x > 0; --x) {
+        const px c = *s++ & RGB_MASK;
+        *work++ = c;
+        *base++ = c;
       }
-    if (first || (r.im.has_colours && !P.rgb)) { /* only a new palette is worth keeping */
-      int diff = first;
-      for (x = 0; x < 256; ++x) {
-        if (!first && pal[x] != r.im.c.rgb[x]) diff = 1;
-        pal[x] = r.im.c.rgb[x];
-      }
-      if (!first && diff) {
-        for (x = 0; x < nframes; ++x)
-          if (!frames[x].pal) {
-            frames[x].pal = mem_get(1024);
-            if (frames[x].pal) copy_mem(frames[x].pal, C.rgb, 1024);
-          }
-        if (frames[frame].pal) copy_mem(frames[frame].pal, pal, 1024);
-        copy_mem(C.rgb, pal, 1024);
+    else if (P.rgb)
+      for (x = n; x > 0; --x) *work++ = *base++ = im->c.rgb[*s++ & 255];
+    else {
+      px last = 0, as = 0;
+      for (x = 0; x < n; ++x) {
+        const px c = *s++ & RGB_MASK;
+        if (!x || c != last) {
+          last = c;
+          as = im->rgb ? (px)nearest(c) : im->c.rgb[c & 255] != C.rgb[c & 255] ? (px)nearest(im->c.rgb[c & 255]) : c;
+        }
+        *work++ = *base++ = as;
       }
     }
-    frames[frame].delay = r.delay;
-    first = 0;
-    ++n;
-    if (progress && !progress("Loading", n, MAX(r.count, n))) break;
+    for (x = P.w - n; x > 0; --x) *work++ = *base++ = bg;
   }
-  frame_keep();
+  frames[frame].delay = delay;
+  ++in->n;
+  return 0;
+}
+
+static int ended_twice(const struct Reader *r, const u32 *sums, int n) { /* files for endless playing have the first two frames once more at the end */
+  return n > 3 && r->b[0].p && sums[0] == sums[2] && sums[1] == sums[3];
+}
+static u32 sum_of(const u8 *p, u32 n) {
+  u32 a = 1, b = 0;
+  const u32 *s = (const u32 *)(const void *)p;
+  for (n >>= 2; n; --n) a = (a << 5 | a >> 27) + *s++, b += a;
+  return a ^ b;
+}
+
+/* How fast: most frames have the same time, and only what is different is kept with the frame. */
+static int usual_time(const int *t, int n) {
+  int best = 0, most = 0, i, k;
+  for (i = 0; i < MIN(n, 50); ++i) {
+    int same = 0;
+    for (k = 0; k < n; ++k) same += t[k] == t[i];
+    if (same > most) most = same, best = t[i];
+  }
+  return best;
+}
+
+struct Colours anim_ranges;
+
+static const char *frames_read(struct Reader *r, const char *e, struct Incoming *in, struct Reel *reel, int *rate) {
+  struct Chunks k;
+  int n = 0, i, usual, *times = mem_get((u32)MAX(r->count, 1) * sizeof(int));
+  u32 sums[4] = {0, 0, 0, 0}, pal[256];
+  if (!e && !times) e = no_memory;
+  r->raw = reel != 0;
+  while (!e && reader_next(r, &e, &k)) {
+    sums[2] = sums[3];
+    sums[3] = r->im.depth >= 24 ? sum_of((const u8 *)r->im.p, (u32)(r->im.w * r->im.h) * 4) : sum_of(r->b[r->shown].p, (u32)r->b[0].row * (u32)r->im.h * (u32)r->im.depth);
+    if (n < 2) sums[n] = sums[3];
+    if (n < r->count) times[n] = r->delay;
+    if (!n) r->rate = k.rate, anim_ranges = r->im.c;
+    if (reel) {
+      const int kind = r->im.kind;
+      if (!n) {
+        if (r->im.w > MAXW || r->im.h > MAXH || !reel_start(reel, kind, kind == K_RGB24 ? 24 : r->im.depth, r->im.w, r->im.h)) e = no_memory;
+        else {
+          reel->id = k.camg;
+          if (k.bmhd[14] && k.bmhd[15]) reel->ax = k.bmhd[14], reel->ay = k.bmhd[15];
+          reel->sw = (int)r16(k.bmhd + 16), reel->sh = (int)r16(k.bmhd + 18);
+        }
+      }
+      for (i = 0; i < 256; ++i) pal[i] = r->im.c.rgb[i] & RGB_MASK;
+      if (!e) {
+        u8 *const to = reel_room(reel);
+        if (kind == K_RGB24) {
+          const u32 size = reel->stride * (u32)reel->rows;
+          int x, y;
+          for (y = 0; y < r->im.h; ++y)
+            for (x = 0; x < r->im.w; ++x) {
+              const px c = r->im.p[y * r->im.w + x];
+              u8 *const p = to + (u32)y * reel->stride + x;
+              p[0] = PR(&c), p[size] = PG(&c), p[size * 2] = PB(&c);
+            }
+        } else {
+          const struct Planes *const b = &r->b[r->shown];
+          int p, y;
+          u8 *at = to;
+          for (p = 0; p < MIN(reel->planes, b->depth); ++p)
+            for (y = 0; y < b->h; ++y, at += reel->stride) copy_mem(at, plane_row(b, p, y), MIN((u32)b->row, reel->stride));
+        }
+        if (!reel_add(reel, r->delay, pal, 0)) e = "The memory is full. Only the first part has been loaded.";
+      }
+    } else e = frame_take(in, &r->im, r->delay);
+    if (e) break;
+    ++n;
+    if (progress && !progress("Loading", n, MAX(r->count, n))) break;
+  }
+  n = MIN(n, r->count);
+  usual = times && n ? usual_time(times, n) : 0;
+  *rate = r->rate > 0 && r->rate <= 60 ? r->rate : usual > 0 ? CLAMP(60 / usual, 1, 60) : 15;
+  for (i = 0; i < n; ++i) {
+    int *const t = reel ? &reel->rec[i].hold : &frames[in->from + i].delay;
+    if (*t == usual) *t = 0;
+  }
+  r->twice = !e && ended_twice(r, sums, n);
+  mem_put(times);
+  r->n_read = n;
+  return e;
+}
+
+const char *anim_load(const char *name, int append) {
+  static struct Reader r;
+  struct Incoming in = {0, 0, 0, 0, {0}};
+  const char *e = reader_open(&r, name);
+  int rate;
+  in.append = append;
+  e = frames_read(&r, e, &in, 0, &rate);
+  if (in.n) {
+    frame_keep();
+    if (r.twice) frames_remove(nframes - 2, 2);
+    if (!append) play_rate = rate;
+    frame_go(append ? in.from : 0);
+    undo_clear();
+  } else if (!e) e = file_cut;
   reader_end(&r);
-  /* Files for endless playing have the first two frames once more at the end. */
-  if (!e && n > 3 && same_frame(nframes - 1, from + 1) && same_frame(nframes - 2, from)) frames_remove(nframes - 2, 2);
-  frame_go(append ? from : 0);
-  undo_clear();
-  return n ? e : e ? e : file_cut;
+  return e;
+}
+
+const char *anim_reel(const char *name, struct Reel *reel) {
+  static struct Reader r;
+  static const struct Reel none;
+  const char *e = reader_open(&r, name);
+  int rate;
+  *reel = none;
+  e = frames_read(&r, e, 0, reel, &rate);
+  reel->rate = rate;
+  if (!r.n_read && !e) e = file_cut;
+  if (!reel->n || !reel_close(reel, r.twice)) {
+    reel_free(reel);
+    if (!e) e = no_memory;
+  }
+  reader_end(&r);
+  return e;
 }
 
 static void anhd(struct Out *o, int op, int w, int h, u32 time, int delay) {
@@ -992,7 +1116,7 @@ static const char *anim_write(const char *name, int from, int to, int as, int br
   all = begin(&o, FORM);
   w32(&o, ANIM);
   for (i = 0; i < n + (n > 1 ? 2 : 0) && !e; ++i) { /* the first two once more, so that it can go round */
-    const int j = i % n, delay = brush ? 2 : MAX(frames[from + j].delay, 1);
+    const int j = i % n, delay = brush ? 2 : frames[from + j].delay > 1 ? frames[from + j].delay : MAX(60 / MAX(play_rate, 1), 1);
     const px *p;
     struct Planes t;
     if (brush) {
@@ -1010,9 +1134,9 @@ static const char *anim_write(const char *name, int from, int to, int as, int br
       write_head(&o, &f, w, h, col, brush, brush ? cels[0]->hx : 0, brush ? cels[0]->hy : 0, 1);
       anhd(&o, 0, w, h, 0, delay);
       k = (int)begin(&o, DPAN);
-      w16(&o, 3);
+      w16(&o, 4);
       w16(&o, (u32)n);
-      w8(&o, (u32)(sys_hz() / MAX(delay, 1)));
+      w8(&o, (u32)(brush ? 30 : play_rate));
       w8(&o, 0);
       w16(&o, 0);
       end(&o, (u32)k);

@@ -15,12 +15,13 @@ namespace a500 {
 class PcShare {
  public:
   using Span = std::function<uint8_t*(uint32_t addr, size_t bytes)>;  // Amiga memory in one piece, or null
+  using Copy = std::function<bool(uint32_t addr, uint8_t* data, size_t bytes, bool to_amiga)>;  // other Amiga memory
 
   static constexpr uint32_t kRegisters = 0x00D8F0D0u;  // + 0: address of the control block, + 4: kMagic
   static constexpr uint32_t kMagic = 0x4E795043u;      // "NyPC"
 
   // An empty or missing folder turns it off.
-  void configure(const std::string& folder, Span span);
+  void configure(const std::string& folder, Span span, Copy copy = {});
   bool on() const { return !root_.empty(); }
   void reset();  // closes everything
 
@@ -37,6 +38,24 @@ class PcShare {
     std::vector<std::filesystem::path> names;  // of a directory that is being read
   };
   struct Result { uint32_t value, error; };
+
+  // Amiga memory to work with: in place, or for memory on cards a copy, which goes back at the end if it was for writing.
+  class Window {
+   public:
+    Window(const PcShare& share, uint32_t addr, size_t bytes, bool write);
+    ~Window();
+    Window(const Window&) = delete;
+    Window& operator=(const Window&) = delete;
+    uint8_t* get() const { return p_; }
+    void unchanged() { write_ = false; }
+
+   private:
+    const PcShare& share_;
+    uint32_t addr_;
+    bool write_;
+    uint8_t* p_;
+    std::vector<uint8_t> copy_;
+  };
 
   uint32_t long_at(uint32_t addr) const;
   void put_long(uint32_t addr, uint32_t v) const;
@@ -55,6 +74,7 @@ class PcShare {
 
   std::filesystem::path root_;
   Span span_;
+  Copy copy_;
   std::map<uint32_t, Entry> entries_;
   uint32_t next_id_ = 1, control_ = 0;
 };

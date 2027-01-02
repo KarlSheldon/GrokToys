@@ -138,6 +138,8 @@ void frames_remove(int from, int n) {
   light_changed();
 }
 
+void frame_again(void) { frame_fetch(frame); }
+
 int frames_set(int n) {
   n = CLAMP(n, 1, 9999);
   if (n > nframes) {
@@ -147,6 +149,8 @@ int frames_set(int n) {
   if (n < nframes) frames_remove(n, nframes - n);
   return 1;
 }
+
+int play_rate = 15; /* frames in a second */
 
 /* ---- moves ---- */
 
