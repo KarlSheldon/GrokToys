@@ -1,7 +1,7 @@
 #!/bin/sh
 # Rebuild the Amiga-side code and regenerate src/host/aaa_modes_module.inc,
 # src/host/lib68060_mem64.inc, src/host/disk_tools_patch.inc, src/host/aaa_boing_demo.inc,
-# src/host/nyx_paint.inc and src/host/pc_handler.inc.
+# src/host/nyx_paint.inc, src/host/nyx_3d.inc, src/host/nyx_patch.inc and src/host/pc_handler.inc.
 # Only needed after changing guest/; the generated files are committed, so a normal emulator build does not need an m68k compiler.
 # Needs: gcc-m68k-linux-gnu, python3. boing/assets.py, which makes the sound, the
 # lettering and the tables of the demo, is run by hand (it needs numpy and Pillow).
@@ -78,7 +78,7 @@ cd ../paint
 PAINT="-m68020-60 -O2 -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -nostdlib -fno-strict-aliasing
   -Wall -Wextra -Wno-array-bounds -fno-tree-loop-distribute-patterns"
 $CC -m68060 -c start.S -o "$OUT/p_start.o"
-for f in core shape brush anim iff pics encode reel ui req app play sys_amiga; do
+for f in core shape brush anim iff pics encode reel ui format req app play sys_amiga; do
   $CC $PAINT -c $f.c -o "$OUT/p_$f.o"
 done
 link() { # NAME OBJECTS
@@ -89,12 +89,33 @@ link() { # NAME OBJECTS
     "$($CC -m68020-60 -print-libgcc-file-name)" -o "$OUT/$name.elf"
   python3 ../boing/elf2hunk.py "$OUT/$name.elf" "$OUT/$name"
 }
-link NyxPaint core shape brush anim iff pics encode reel ui req app sys_amiga
+link NyxPaint core shape brush anim iff pics encode reel ui format req app sys_amiga
 link NyxPlay core shape brush anim iff pics encode reel ui play sys_amiga
 python3 icon.py "$OUT/NyxPaint.info"
 python3 icon.py "$OUT/NyxPlay.info" play
 python3 "$OUT/inc.py" ../../src/host/nyx_paint.inc paint kNyxPaint="$OUT/NyxPaint" kNyxPaintIcon="$OUT/NyxPaint.info" \
   kNyxPlay="$OUT/NyxPlay" kNyxPlayIcon="$OUT/NyxPlay.info"
+
+# The 3D program. Its tests for the PC: nyx3d/run.sh
+cd ../nyx3d
+$CC -m68060 -c fast64.S -o "$OUT/p_fast64.o"
+for f in main3 icons3 view req3 out3 vec scene build motion mat trace render disk; do
+  $CC $PAINT -c $f.c -o "$OUT/p_$f.o"
+done
+link Nyx3D main3 icons3 view req3 out3 vec scene build motion mat trace render disk core shape brush anim iff pics encode reel ui format sys_amiga fast64
+python3 ../paint/icon.py "$OUT/Nyx3D.info" model
+python3 ../paint/icon.py "$OUT/demo.info" scene
+python3 "$OUT/inc.py" ../../src/host/nyx_3d.inc nyx3d kNyx3D="$OUT/Nyx3D" kNyx3DIcon="$OUT/Nyx3D.info" \
+  kNyx3DDemo=demo.n3d kNyx3DDemoIcon="$OUT/demo.info"  # the scene: test3 scene demo.n3d
+
+# What starts after SetPatch: the mouse wheel. For every Amiga, so for the 68000
+cd ../nyxpatch
+$CC -m68000 -Os -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -nostdlib -fno-strict-aliasing -Wall -Wextra -Wno-array-bounds -fno-tree-loop-distribute-patterns -c nyxpatch.c -o "$OUT/np.o"
+$CC -m68000 -c start.S -o "$OUT/nps.o"
+m68k-linux-gnu-ld -q -Ttext=0 -e _start --no-warn-rwx-segments "$OUT/nps.o" "$OUT/np.o" \
+  "$($CC -m68000 -print-libgcc-file-name)" -o "$OUT/nyxpatch.elf"
+python3 ../boing/elf2hunk.py "$OUT/nyxpatch.elf" "$OUT/NyxPatch"
+python3 "$OUT/inc.py" ../../src/host/nyx_patch.inc nyxpatch kNyxPatch="$OUT/NyxPatch"
 
 # The handler of the volume PC:, the folder that the PC shares. For every Amiga, so for the 68000
 cd ../pcshare

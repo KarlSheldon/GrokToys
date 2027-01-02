@@ -7,6 +7,24 @@ enum { PEN_DARK, PEN_LIGHT, PEN_MID, PEN_ACC, NPENS };
 extern px pens[NPENS];
 extern int sx, sy; /* size of a pixel of the letters */
 #define FW (8 * sx)
+
+/* Buttons of a toolbar: a picture in colours of 11 x 9 dots, a word, or both. */
+enum { BAR_AUTO, BAR_BOTH, BAR_ICONS, BAR_TEXT }; /* AUTO: what there is room for; only until the user chooses */
+#define ICON_W 11
+#define ICON_H 9
+struct ToolSize { int style, kx, ky, w, h; }; /* kx, ky: size of a dot; w, h: of a button */
+struct ToolSize tool_size(int style, int letters, int ax, int ay);
+void tool_button(int x, int y, const struct ToolSize *t, int w, int h, const char *const *rows, const char *label, int on);
+/* One column of them, which scrolls when it is longer than its place. */
+struct ToolStrip { struct Rect r; int n, h, top, rows, bar; void (*draw)(int i, struct Rect r); }; /* h: of a button; bar: width of the scroll bar, 0 when all fit */
+#define STRIP_BAR (9 * sx)
+int strip_fits(int n, int h, int height); /* or a scroll bar is needed */
+void strip_place(struct ToolStrip *s, struct Rect r);
+struct Rect strip_rect(const struct ToolStrip *s, int i); /* empty when it is not in sight */
+void strip_show(const struct ToolStrip *s);
+int strip_to(struct ToolStrip *s, int i); /* so that i is in sight: 1 when it has moved */
+void strip_wheel(struct ToolStrip *s, int key);
+int strip_click(struct ToolStrip *s, const struct Ev *e); /* which one, or -1; scrolls by itself */
 #define FH (8 * sy)
 #define BTN_H 12 /* height of a button, in units of sy */
 

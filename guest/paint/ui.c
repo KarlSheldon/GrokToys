@@ -1,6 +1,9 @@
 #include "ui.h"
 
 px pens[NPENS];
+/* the letters in the pictures of the toolbars */
+static const struct { char c; u32 rgb; } paints[] = {{'w', 0xFFFFFF}, {'s', 0x707880}, {'r', 0xE04030}, {'o', 0xF09030}, {'y', 0xFFF060}, {'g', 0x40B040}, {'c', 0x50C0B0}, {'b', 0x5090F0}, {'p', 0xB060D0}, {'n', 0xA07040}};
+static px paint_px[COUNT(paints)];
 int sx = 1, sy = 1;
 struct Dirty shown;
 
@@ -32,6 +35,7 @@ void ui_colours(void) {
   static const u32 want[NPENS] = {0x000000, 0xFFFFFF, 0xA8A8A8, 0x3858A8};
   int i, lo = 0, hi = 0;
   for (i = 0; i < NPENS; ++i) pens[i] = UI_PX | (px)nearest_exact(want[i]);
+  for (i = 0; i < COUNT(paints); ++i) paint_px[i] = UI_PX | (px)nearest_exact(paints[i].rgb);
   if (light_of(C.rgb[pens[1] & 255]) - light_of(C.rgb[pens[0] & 255]) < 90) { /* an odd palette: what can be told apart best */
     for (i = 1; i < ncol; ++i) {
       if (light_of(C.rgb[i]) < light_of(C.rgb[lo])) lo = i;
@@ -97,6 +101,119 @@ void icon(int x, int y, const char *const *rows, int kx, int ky, int pen) {
   for (j = 0; rows[j]; ++j)
     for (i = 0; rows[j][i]; ++i)
       if (rows[j][i] != '.') box(x + i * kx, y + j * ky, x + (i + 1) * kx, y + (j + 1) * ky, rows[j][i] == 'o' ? pens[PEN_LIGHT] : pens[pen]);
+}
+
+/* ax, ay: shape of a pixel, so that the pictures are as wide as they should be */
+struct ToolSize tool_size(int style, int letters, int ax, int ay) {
+  struct ToolSize t;
+  t.style = style;
+  t.kx = sx * MAX(1, (ay + ax / 2) / MAX(ax, 1));
+  t.ky = sy * MAX(1, (ax + ay / 2) / MAX(ay, 1));
+  t.w = style == BAR_TEXT ? letters * FW + 3 * sx : style == BAR_ICONS ? ICON_W * t.kx + 4 * sx : ICON_W * t.kx + letters * FW + 6 * sx;
+  t.h = style == BAR_TEXT ? 10 * sy : MAX(ICON_H * t.ky + 2 * sy, 10 * sy);
+  return t;
+}
+void tool_button(int x, int y, const struct ToolSize *t, int w, int h, const char *const *rows, const char *label, int on) {
+  const int iw = ICON_W * t->kx, ih = ICON_H * t->ky, pen = on ? PEN_LIGHT : PEN_DARK;
+  const int ix = t->style == BAR_ICONS ? x + (w - iw) / 2 : x + 2 * sx, iy = y + (h - ih) / 2;
+  int i, j, k;
+  box(x, y, x + w, y + h, pens[on ? PEN_ACC : PEN_MID]);
+  frame3d(x, y, x + w, y + h, on);
+  if (t->style != BAR_TEXT)
+    for (j = 0; rows[j]; ++j)
+      for (i = 0; rows[j][i]; i = k) { /* dots of one colour together */
+        const char c = rows[j][i];
+        px p = pens[pen];
+        int n;
+        for (k = i + 1; rows[j][k] == c; ++k) {}
+        if (c == '.') continue;
+        for (n = 0; n < COUNT(paints); ++n)
+          if (paints[n].c == c) p = paint_px[n];
+        box(ix + i * t->kx, iy + j * t->ky, ix + k * t->kx, iy + (j + 1) * t->ky, p);
+      }
+  if (t->style != BAR_ICONS) {
+    const int tx = t->style == BAR_TEXT ? x + 2 * sx : ix + iw + 2 * sx;
+    text_fit(tx, y + (h - 8 * sy) / 2, label, pen, (x + w - tx) / FW);
+  }
+}
+
+int strip_fits(int n, int h, int height) { return n * h <= height; }
+void strip_place(struct ToolStrip *s, struct Rect r) {
+  s->r = r;
+  s->bar = strip_fits(s->n, s->h, r.y1 - r.y0) ? 0 : STRIP_BAR;
+  s->rows = CLAMP((r.y1 - r.y0) / s->h, 1, s->n);
+  s->top = CLAMP(s->top, 0, s->n - s->rows);
+}
+struct Rect strip_rect(const struct ToolStrip *s, int i) {
+  struct Rect r = {0, 0, 0, 0};
+  if (i < s->top || i >= s->top + s->rows) return r;
+  r.x0 = s->r.x0, r.x1 = s->r.x1 - s->bar;
+  r.y0 = s->r.y0 + (i - s->top) * s->h, r.y1 = r.y0 + s->h;
+  return r;
+}
+/* the slider runs between two arrows, each as high as a letter and its frame */
+static void strip_knob(const struct ToolStrip *s, int *a, int *b) {
+  const int y0 = s->r.y0 + 10 * sy, room = s->rows * s->h - 20 * sy, size = MAX(room * s->rows / s->n, 6 * sy);
+  *a = y0 + (room - size) * s->top / MAX(s->n - s->rows, 1);
+  *b = *a + size;
+}
+void strip_show(const struct ToolStrip *s) {
+  static const char *const up[] = {"..#..", ".###.", "#####", 0}, *const down[] = {"#####", ".###.", "..#..", 0};
+  const int x0 = s->r.x1 - s->bar, x1 = s->r.x1, y0 = s->r.y0, y1 = y0 + s->rows * s->h;
+  int i, a, b;
+  for (i = s->top; i < s->top + s->rows; ++i) s->draw(i, strip_rect(s, i));
+  if (!s->bar) return;
+  box(x0, y0, x1, y1, pens[PEN_LIGHT]);
+  for (i = 0; i < 2; ++i) {
+    const int y = i ? y1 - 10 * sy : y0;
+    box(x0, y, x1, y + 10 * sy, pens[PEN_MID]);
+    frame3d(x0, y, x1, y + 10 * sy, 0);
+    icon(x0 + 2 * sx, y + 3 * sy, i ? down : up, sx, sy, PEN_DARK);
+  }
+  strip_knob(s, &a, &b);
+  box(x0 + sx, a, x1 - sx, b, pens[PEN_ACC]);
+}
+int strip_to(struct ToolStrip *s, int i) {
+  const int was = s->top;
+  if (i < s->top) s->top = i;
+  if (i >= s->top + s->rows) s->top = i - s->rows + 1;
+  return s->top != was;
+}
+void strip_wheel(struct ToolStrip *s, int key) {
+  const int was = s->top;
+  s->top = CLAMP(s->top + (key == KEY_WHEEL_UP ? -3 : 3), 0, s->n - s->rows);
+  if (s->top != was) strip_show(s);
+}
+int strip_click(struct ToolStrip *s, const struct Ev *e) {
+  const int y1 = s->r.y0 + s->rows * s->h;
+  struct Ev m = *e;
+  int a, b, grab, step = 0;
+  u32 next = sys_ticks() + 15;
+  if (!inside(&s->r, e->x, e->y) || e->y >= y1) return -1;
+  if (e->x < s->r.x1 - s->bar) return (e->y - s->r.y0) / s->h + s->top;
+  strip_knob(s, &a, &b);
+  grab = e->y >= a && e->y < b ? e->y - a : (b - a) / 2;
+  if (e->y < s->r.y0 + 10 * sy) step = -1;
+  else if (e->y >= y1 - 10 * sy) step = 1;
+  for (;;) {
+    const int was = s->top, most = s->n - s->rows;
+    if (step) {
+      if (m.type == EV_DOWN || sys_ticks() >= next) {
+        if (m.type != EV_DOWN) next = sys_ticks() + 4; /* held: goes on */
+        s->top = CLAMP(s->top + step, 0, most);
+      }
+    } else if (m.type == EV_DOWN || m.type == EV_MOVE) {
+      const int room = s->rows * s->h - 20 * sy - (b - a);
+      s->top = CLAMP(((m.y - grab - s->r.y0 - 10 * sy) * most + room / 2) / MAX(room, 1), 0, most);
+    }
+    if (s->top != was) strip_show(s), flush();
+    if (step) {
+      if (!sys_event(&m, 0)) m.type = EV_NONE, sys_frame();
+    } else
+      while (!sys_event(&m, 1)) {}
+    if (m.type == EV_UP) return -1;
+    if (step && m.type == EV_DOWN) m.type = EV_NONE;
+  }
 }
 
 #define MAXUNDER 12
@@ -620,6 +737,7 @@ static int file_key(struct Panel *p, struct Ev *e) {
   const int was = top;
   if (e->key == KEY_UP) top -= e->qual & Q_SHIFT ? file_rows - 1 : 1;
   else if (e->key == KEY_DOWN) top += e->qual & Q_SHIFT ? file_rows - 1 : 1;
+  else if (IS_WHEEL(e->key)) top += e->key == KEY_WHEEL_UP ? -3 : 3;
   else return -1;
   top = CLAMP(top, 0, MAX(nfiles - file_rows, 0));
   if (top != was) gad_draw(p, &p->g[0]);
@@ -777,13 +895,14 @@ int ui_menu(const struct Item *const *menus, const int *at, int n, struct Ev *fi
       }
       if (e.type == EV_UP || (e.type == EV_DOWN && sticky)) {
         const struct Level *t = deep ? &l[deep - 1] : 0;
+        const int parent = deep && inside(&l[0].r, e.x, e.y) && l[0].on >= 0 && l[0].i[l[0].on].sub; /* its menu stays open */
         if (t && t->on >= 0 && inside(&t->r, e.x, e.y) && !t->i[t->on].sub) {
           cmd = t->i[t->on].cmd;
           break;
         }
         /* a short click leaves the menu open */
         if (e.type == EV_UP && !sticky && button && sys_ticks() - began < 25) sticky = 1;
-        else if (!(t && t->on >= 0 && t->i[t->on].sub) && !(e.type == EV_DOWN && e.y < UY(10)) && !(e.type == EV_UP && sticky && e.y < UY(10))) break;
+        else if (!parent && !(e.type == EV_DOWN && e.y < UY(10)) && !(e.type == EV_UP && sticky && e.y < UY(10))) break;
         else sticky = 1;
       }
     } else if (e.type == EV_KEY && e.key == KEY_ESC) break;

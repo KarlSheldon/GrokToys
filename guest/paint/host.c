@@ -197,6 +197,7 @@ void host_picture(const char *name) {
   fclose(f);
 }
 
+int host_caged; /* only files below the current directory: for runs that do anything they like */
 int (*host_events)(struct Ev *e);
 int sys_event(struct Ev *e, int wait) {
   static int turn;
@@ -205,13 +206,12 @@ int sys_event(struct Ev *e, int wait) {
   return host_events ? host_events(e) : 0;
 }
 void sys_pointer(int which) { (void)which; }
-u32 sys_ticks(void) { return host_time; }
+u32 sys_ticks(void) { return host_caged ? ++host_time : host_time; } /* wild runs: so that long work is interrupted */
 void sys_frame(void) { ++host_time; }
 int sys_hz(void) { return 50; }
 #include "hostfont.h"
 const u8 *sys_glyph(int c) { return host_font[c & 127]; }
 
-int host_caged; /* only files below the current directory: for runs that do anything they like */
 static int outside(const char *n) {
   if (!host_caged) return 0;
   if (*n == '/') return 1;

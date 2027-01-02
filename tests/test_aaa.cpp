@@ -148,6 +148,8 @@ static void test_disk_patch() {
     expect(paint == a500::nyx_paint() && be32(paint, 0) == 0x3F3u, "NyxPaint is on the disk");
     expect(v.read(v.find("NyxPlay")) == a500::nyx_play() && v.read(v.find("NyxPlay.info")) == a500::nyx_play_icon(), "NyxPlay is on the disk");
     expect(paint_icon == a500::nyx_paint_icon() && be32(paint_icon, 0) == 0xE3100001u, "NyxPaint has an icon");
+    expect(v.read(v.find("Nyx3D")) == a500::nyx_3d() && v.read(v.find("Nyx3D.info")) == a500::nyx_3d_icon(), "Nyx3D is on the disk");
+    expect(v.read(v.find("Nyx3D-Demo.n3d")) == a500::nyx_3d_demo() && v.read(v.find("Nyx3D-Demo.n3d.info")) == a500::nyx_3d_demo_icon(), "with a scene");
   }
   {
     // Contents replaced, longer and shorter: the rest of the disk stays, and no block is lost.
@@ -188,6 +190,31 @@ static void test_disk_patch() {
   const auto done = image();
   expect(!a500::patch_workbench_disk_for_aaa(hdf).applied && image() == done, "setup runs only once");
 
+  // C:NyxPatch is started right after SetPatch, wherever that is; the rest of the script stays as it was.
+  const std::string three = "If EXISTS C:NyxPatch\n  C:NyxPatch\nEndIf\n";
+  const struct { const char* before; std::string after; } scripts[] = {
+      {"; top\n\nC:SetPatch QUIET\n\nC:IPrefs\n", "; top\n\nC:SetPatch QUIET\n" + three + "\nC:IPrefs\n"},
+      {"; SetPatch is below\n  sys:c/SETPATCH >NIL:\nLoadWB\n", "; SetPatch is below\n  sys:c/SETPATCH >NIL:\n" + three + "LoadWB\n"},
+      {"C:SetPatch", "C:SetPatch\n" + three},
+      {"LoadWB\n", three + "LoadWB\n"},
+      {"", three}};
+  for (const auto& script : scripts) {
+    a500::create_hdf(hdf, 20, true, true, "WB31");
+    {
+      a500::FfsVolume v(hdf, 0);
+      v.add_file("C/IPrefs", bytes("x"), 0, {});
+      v.add_file("S/Startup-Sequence", bytes(script.before), 0x40, {1, 2, 3});
+      v.commit();
+    }
+    a500::patch_workbench_disk_for_aaa(hdf);
+    a500::FfsVolume v(hdf, 0);
+    const auto f = v.find("S/Startup-Sequence");
+    expect(v.read(f) == bytes(script.after.c_str()) && f.protection == 0x40, "NyxPatch is started after SetPatch");
+    expect(v.read(v.find("C/NyxPatch")) == a500::nyx_patch() && v.find("S/AAA-NyxPatch"), "NyxPatch is on the disk");
+    const auto once = image();
+    expect(!a500::patch_workbench_disk_for_aaa(hdf).applied && image() == once, "and that happens only once");
+  }
+
   // A disk that a version without the programs set up gets only these.
   a500::create_hdf(hdf, 20, true, true, "WB31");
   {
@@ -198,8 +225,8 @@ static void test_disk_patch() {
     v.commit();
   }
   const auto older = a500::patch_workbench_disk_for_aaa(hdf);
-  expect(older.applied && older.added == std::vector<std::string>{"AAABoing", "AAABoing.info", "NyxPaint", "NyxPaint.info", "NyxPlay", "NyxPlay.info"},
-         "a disk that was already set up gets the demo, NyxPaint and NyxPlay");
+  expect(older.applied && older.added == std::vector<std::string>{"AAABoing", "AAABoing.info", "NyxPaint", "NyxPaint.info", "NyxPlay", "NyxPlay.info", "Nyx3D", "Nyx3D.info", "C/NyxPatch", "S/Startup-Sequence"},
+         "a disk that was already set up gets the programs and the start patch");
   {
     a500::FfsVolume v(hdf, 0);
     v.replace_file(v.find("NyxPaint"), bytes("mine"), {});

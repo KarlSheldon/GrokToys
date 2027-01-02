@@ -21,7 +21,7 @@ enum {
   C_STENCIL, C_REMAKE, C_LOCKFG, C_SREVERSE, C_STENCIL_ON, C_SSHOW, C_SPAINT, C_SFREE, C_SLOAD, C_SSAVE, C_LIGHT, C_LIGHT_ON, C_FIX, C_UNFIX, C_EFFECTS,
   C_AA0, C_AA1, C_AA2, C_AANEXT, C_PROCESS, C_TRANS, C_PERSP, C_PRESET, C_PFILL, C_PSET, C_TEXTURE, C_TLOAD, C_TBRUSH, C_TINVERT, C_MEDIUM,
   C_RECORD, C_REPLAY, C_MLOAD, C_MSAVE,
-  C_COORDS, C_FASTFB, C_MULTI, C_SQUARE, C_EXCL, C_AUTOT, C_AUTOG, C_ORIGIN, C_PREFS,
+  C_COORDS, C_FASTFB, C_MULTI, C_SQUARE, C_EXCL, C_AUTOT, C_AUTOG, C_ORIGIN, C_PREFS, C_BAR_BOTH, C_BAR_ICONS, C_BAR_TEXT,
   C_UNDO, C_REDO, C_CLEAR, C_MAGNIFY, C_ZOOMIN, C_ZOOMOUT, C_GRID, C_GRID_HERE, C_SYMMETRY, C_BARS, C_BAR, C_MEMORY, C_TOOL, /* and the tools, twice */
   C_LAST_ONE = C_TOOL + NTOOLS * 2
 };
@@ -38,13 +38,16 @@ static int mem_shown;
 static struct View { struct Rect r; int px, py, zoom; } view[2];
 static int nviews = 1, magnified, zoom = 4, unmagnified_x;
 static struct Rect bar, tbox, apanel;
+static int bar_choice, bar_style; /* of the toolbox: what the user chose, and what that is on this display */
 static char info[80], note[80];
 
 static int clamp_origin(int at, int page, int shown_) { return CLAMP(at, 0, MAX(page - shown_, 0)); }
 
 static void layout(void) {
   struct Rect r = {0, 0, D.w, D.h};
-  const int tw = 30 * sx * (D.w >= 640 && sx == 1 ? 2 : 1);
+  int tw = D.w >= 640 && sx == 1 ? 50 : 30 * sx;
+  bar_style = bar_choice ? bar_choice : D.w >= 600 ? BAR_BOTH : BAR_ICONS;
+  tw = MAX(tw, tool_size(bar_style, 5, D.ax, D.ay).w + STRIP_BAR + 2 * sx);
   bar.x0 = bar.y0 = 0;
   bar.x1 = D.w;
   bar.y1 = bar_on ? 10 * sy : 0;
@@ -147,64 +150,64 @@ static void refresh(void) { /* what has changed on the page */
 
 /* ---- the toolbox ---- */
 
-static const char *const ic_dot[] = {"...........", ".##........", ".##..##....", ".....##....", ".........##", ".##......##", ".##........", "......##...", "......##...", 0};
-static const char *const ic_free[] = {"...........", "...##......", "..#..#.....", ".#....#....", ".#....#...#", "......#..#.", "......#.#..", ".......#...", "...........", 0};
-static const char *const ic_line[] = {"#..........", ".##........", "...#.......", "....##.....", "......#....", ".......##..", ".........#.", "..........#", "...........", 0};
-static const char *const ic_curve[] = {"...........", "....###....", "..##...##..", ".#.......#.", ".#.......#.", "#.........#", "#.........#", "#.........#", "...........", 0};
-static const char *const ic_fill[] = {"....#......", "...#.#.....", "..#...#....", ".#.....#...", "#######.##.", ".#####...#.", "..###....#.", "...#......#", "..........#", 0};
-static const char *const ic_air[] = {"#.#..###...", ".#.#.###...", "#.#.#####..", ".#..#...#..", "#...#...#..", "....#...#..", "....#...#..", "....#...#..", "....#####..", 0};
-static const char *const ic_rect[] = {"###########", "#.........#", "#........##", "#......####", "#....######", "#..########", "###########", "###########", "###########", 0};
-static const char *const ic_circ[] = {"...#####...", ".##.....##.", "#........##", "#......####", "#....######", "#..########", "###########", ".#########.", "...#####...", 0};
-static const char *const ic_ell[] = {"...........", "...#####...", ".##....###.", "#....######", "#..########", ".#########.", "...#####...", "...........", "...........", 0};
-static const char *const ic_poly[] = {"..#........", "..##.....##", ".#..##..###", ".#....#####", "#...######.", "#.########.", "##########.", "..#######..", "......##...", 0};
-static const char *const ic_brush[] = {"##.##.##.##", "#.........#", "...........", "#.........#", "#.........#", "...........", "#.........#", "##.##.##.##", "...........", 0};
-static const char *const ic_poly_brush[] = {"..##.......", "....##.....", ".#....##...", ".#......##.", "#........#.", "..........#", "#..........", ".##.##.##.#", "...........", 0};
-static const char *const ic_wand[] = {"......#.#.#", ".......#.#.", "......#.#.#", ".....##.#..", "....##.....", "...##......", "..##.......", ".##........", "##.........", 0};
-static const char *const ic_free_brush[] = {"...##.##...", "..#.....#..", "........#..", ".#.........", ".#.....#...", ".......#...", "..#......#.", "...##.##.#.", "...........", 0};
-static const char *const ic_text[] = {".....#.....", "....###....", "....#.#....", "...#..##...", "...#...#...", "..#######..", "..#.....##.", ".#.......#.", "###.....###", 0};
-static const char *const ic_grid[] = {"..#...#...#", "###########", "..#...#...#", "..#...#...#", "..#...#...#", "###########", "..#...#...#", "..#...#...#", "..#...#...#", 0};
-static const char *const ic_sym[] = {".....#.....", ".#...#...#.", "..#..#..#..", "...#.#.#...", "###########", "...#.#.#...", "..#..#..#..", ".#...#...#.", ".....#.....", 0};
-static const char *const ic_mag[] = {"..####.....", ".#....#....", "#......#...", "#......#...", "#......#...", ".#....#....", "..######...", "......###..", ".......###.", 0};
-static const char *const ic_zoom[] = {"...#.......", "...#.......", ".#####.....", "...#....../", "...#.....#.", "........#..", ".......#...", "......#####", ".....#.....", 0};
-static const char *const ic_undo[] = {"...#.......", "..##.......", ".########..", "..##.....#.", "...#......#", "..........#", ".........#.", "..#######..", "...........", 0};
-static const char *const ic_clr[] = {"...........", ".##.#..##..", "#...#..#.#.", "#...#..#.#.", "#...#..##..", "#...#..#.#.", "#...#..#.#.", ".##.##.#.#.", "...........", 0};
+static const char *const ic_dot[] = {"...........", ".##........", ".rr..##....", ".....bb....", ".........##", ".##......gg", ".oo........", "......##...", "......pp...", 0};
+static const char *const ic_free[] = {"........##.", ".......#yo#", "......#yo#.", ".....#yo#..", "....#yo#...", "...#yo#....", "..#no#.....", "..##.......", ".#.........", 0};
+static const char *const ic_line[] = {"##.........", ".bb........", "..bb.......", "....bb.....", ".....bb....", ".......bb..", "........bb.", ".........##", "...........", 0};
+static const char *const ic_curve[] = {"...........", "....bbb....", "..bb...bb..", ".b.......b.", ".b.......b.", "b.........b", "b.........b", "#.........#", "...........", 0};
+static const char *const ic_fill[] = {"....#......", "...#.#.....", "..#www#....", ".#wwwww#...", "#ccccccc#b.", ".#ccccc#.bb", "..#ccc#..bb", "...#c#...bb", "....#.....b", 0};
+static const char *const ic_air[] = {"b.b..###...", ".b.b.#s#...", "b.b.#####..", ".b..#rrr#..", "b...#rrr#..", "....#www#..", "....#rrr#..", "....#rrr#..", "....#####..", 0};
+static const char *const ic_rect[] = {"###########", "#.........#", "#........c#", "#......ccc#", "#....ccccc#", "#..ccccccc#", "#ccccccccc#", "#ccccccccc#", "###########", 0};
+static const char *const ic_circ[] = {"...#####...", ".##.....##.", "#........c#", "#......ccc#", "#....ccccc#", "#..ccccccc#", "#ccccccccc#", ".##ccccc##.", "...#####...", 0};
+static const char *const ic_ell[] = {"...........", "...#####...", ".##....c##.", "#....cccccc", "#..cccccccc", ".##ccccc##.", "...#####...", "...........", "...........", 0};
+static const char *const ic_poly[] = {"..#........", "..##.....##", ".#.c#..##c#", ".#...##ccc#", "#...ccccc#.", "#.ccccccc#.", "##cccccc#..", "..###ccc#..", ".....###...", 0};
+static const char *const ic_brush[] = {"rr.rr.rr.rr", "r.........r", "...........", "r...###...r", "r...#y#...r", "....###....", "r.........r", "rr.rr.rr.rr", "...........", 0};
+static const char *const ic_poly_brush[] = {"..rr.......", "....rr.....", ".r....rr...", ".r......rr.", "r........r.", "..........r", "r..........", ".rr.rr.rr.r", "...........", 0};
+static const char *const ic_wand[] = {"......y.y.y", ".......o.y.", "......y.y.o", ".....##.y..", "....##.....", "...##......", "..##.......", ".##........", "##.........", 0};
+static const char *const ic_free_brush[] = {"...rr.rr...", "..r.....r..", "........r..", ".r.........", ".r.....r...", ".......r...", "..r......r.", "...rr.rr.r.", "...........", 0};
+static const char *const ic_text[] = {".....#.....", "....#b#....", "....#b#....", "...#b#b#...", "...#b.b#...", "..#bbbbb#..", "..#b###b#..", ".#b#...#b#.", ".##.....##.", 0};
+static const char *const ic_grid[] = {"..b...b...b", "bbbbbbbbbbb", "..b...b...b", "..b...b...b", "..b...b...b", "bbbbbbbbbbb", "..b...b...b", "..b...b...b", "..b...b...b", 0};
+static const char *const ic_sym[] = {".....r.....", ".p...r...o.", "..p..r..o..", "...p.r.o...", "gggggwbbbbb", "...c.y.n...", "..c..y..n..", ".c...y...n.", ".....y.....", 0};
+static const char *const ic_mag[] = {"..####.....", ".#cccc#....", "#cwccc#....", "#ccccc#....", "#ccccc#....", ".#cccc##...", "..####nn#..", "......#nn#.", ".......###.", 0};
+static const char *const ic_zoom[] = {"..####.....", ".#cccc#.r..", "#cccccc#r..", "#cccccrrrrr", "#cccccc#r..", ".#cccc#.r..", "..####.....", "....##.....", "....##.....", 0};
+static const char *const ic_undo[] = {"...#.......", "..##.......", ".#r#######.", "#rrrrrrrrr#", ".#r####rrr#", "..##...#rr#", "...#..##rr#", ".....#rrr#.", ".....####..", 0};
+static const char *const ic_clr[] = {".....#####.", "....#rrrr##", "...#rrrr#r#", "..#rrrr#r#.", ".#wwww#r#..", "#wwww#w#...", "#####w#....", ".####......", "...........", 0};
 static const char *const *const tool_icons[NTOOLS] = {ic_dot, ic_free, ic_line, ic_curve, ic_fill, ic_air, ic_rect, ic_circ, ic_ell,
                                                       ic_poly, ic_brush, ic_text, ic_grid, ic_sym, ic_mag, ic_zoom, ic_undo, ic_clr};
 static const struct { u8 kind, size; } builtins[10] = {{B_ROUND, 1}, {B_ROUND, 3}, {B_ROUND, 5}, {B_ROUND, 7}, {B_DOTS, 5},
                                                        {B_SQUARE, 2}, {B_SQUARE, 4}, {B_SQUARE, 6}, {B_DOTS, 2}, {B_DOTS, 9}};
 static int builtin_sizes[10];
 static int page_of_colours;
-static int cell_w, cell_h, brush_h, ind_h, tools_y, ind_y, pal_y, pal_rows, pal_cols, pal_cell, icon_x, icon_y;
+static int cell_w, cell_h, brush_h, ind_h, tools_y, ind_y, pal_y, pal_rows, pal_cols, pal_cell;
+static struct ToolSize tsize;
+static void tool_draw_at(int t, struct Rect r);
+static struct ToolStrip strip = {.n = NTOOLS, .draw = tool_draw_at};
 
 static void toolbox_layout(void) {
-  const int h = (tbox.y1 - tbox.y0) / sy;
-  icon_x = sx * MAX(1, (D.ay + D.ax / 2) / MAX(D.ax, 1));
-  icon_y = sy * MAX(1, (D.ax + D.ay / 2) / MAX(D.ay, 1));
-  cell_w = (tbox.x1 - tbox.x0 - 2 * sx) / 2;
-  if (11 * icon_x > cell_w - 2 * sx) icon_x = MAX((cell_w - 2 * sx) / 11, 1);
+  const int h = (tbox.y1 - tbox.y0) / sy, pager = ncol > 16 ? 9 * sy : 0;
+  struct Rect r = tbox;
+  tsize = tool_size(bar_style, 5, D.ax, D.ay);
   brush_h = MAX(h / 36, 7) * sy;
-  cell_h = CLAMP(h * 10 / 200, 11, 20) * sy;
-  {
-    const int k = MAX(MIN((cell_w - 4 * sx) / (11 * icon_x), (cell_h - 2 * sy) / (9 * icon_y)), 1);
-    icon_x *= k, icon_y *= k;
-  }
+  cell_h = MAX(CLAMP(h * 10 / 200, 11, 20) * sy, tsize.h);
   ind_h = MAX(h / 16, 14) * sy;
-  tools_y = tbox.y0 + 2 * brush_h + sy;
-  ind_y = tools_y + cell_h * (NTOOLS / 2) + sy;
-  pal_y = ind_y + ind_h + sy;
   pal_cols = 4;
   pal_cell = MAX(h / 40, 6) * sy;
-  pal_rows = MAX((tbox.y1 - pal_y - (ncol > 16 ? 9 * sy : 0)) / pal_cell, 1);
+  tools_y = tbox.y0 + 2 * brush_h + sy;
+  r.x0 += sx, r.x1 -= sx, r.y0 = tools_y;
+  /* the colours get what they need, but not more than a third */
+  r.y1 = tbox.y1 - ind_h - 2 * sy - pager - MIN((ncol + pal_cols - 1) / pal_cols * pal_cell, h * sy / 3);
+  cell_w = r.x1 - r.x0 - (strip_fits(NTOOLS, cell_h, r.y1 - r.y0) ? 0 : STRIP_BAR);
+  if (bar_style == BAR_ICONS) { /* as large as they fit */
+    int k;
+    if (ICON_W * tsize.kx > cell_w - 2 * sx) tsize.kx = MAX((cell_w - 2 * sx) / ICON_W, 1);
+    k = MAX(MIN((cell_w - 4 * sx) / (ICON_W * tsize.kx), (cell_h - 2 * sy) / (ICON_H * tsize.ky)), 1);
+    tsize.kx *= k, tsize.ky *= k;
+  }
+  strip.h = cell_h;
+  strip_place(&strip, r);
+  ind_y = tools_y + strip.rows * cell_h + sy;
+  pal_y = ind_y + ind_h + sy;
+  pal_rows = MAX((tbox.y1 - pal_y - pager) / pal_cell, 1);
   if (pal_rows * pal_cols >= ncol) pal_rows = (ncol + pal_cols - 1) / pal_cols;
-}
-
-static struct Rect tool_rect(int t) {
-  struct Rect r;
-  r.x0 = tbox.x0 + sx + (t & 1) * cell_w;
-  r.x1 = r.x0 + cell_w;
-  r.y0 = tools_y + t / 2 * cell_h;
-  r.y1 = r.y0 + cell_h;
-  return r;
 }
 
 static px colour_px(px c) { /* as it can be put into the panels */
@@ -212,16 +215,13 @@ static px colour_px(px c) { /* as it can be put into the panels */
   return UI_PX | (P.rgb ? (px)nearest_exact(c) : c & 255);
 }
 
-static void tool_draw(int t) {
-  const struct Rect r = tool_rect(t);
+static void tool_draw_at(int t, struct Rect r) {
   const int on = t == tool || (t == T_GRID && O.grid) || (t == T_SYM && O.sym) || (t == T_MAG && magnified);
   const int split = t == tool && filled && (t == T_FREE || (t >= T_RECT && t <= T_POLY));
-  const int x = r.x0 + (r.x1 - r.x0 - 11 * icon_x) / 2, y = r.y0 + (r.y1 - r.y0 - 9 * icon_y) / 2;
+  static const char *const names[NTOOLS] = {"Dots", "Draw", "Line", "Curve", "Fill", "Air", "Rect", "Circ", "Ellip", "Poly", "Brush", "Text", "Grid", "Symm", "Magn", "Zoom", "Undo", "Clear"};
   const char *const *ic = tool_icons[t];
   if (t == T_BRUSH && wand_kind) ic = wand_kind == 1 ? ic_poly_brush : wand_kind == 2 ? ic_free_brush : ic_wand;
-  box(r.x0, r.y0, r.x1, r.y1, pens[on ? PEN_ACC : PEN_MID]);
-  icon(x, y, ic, icon_x, icon_y, on ? PEN_LIGHT : PEN_DARK);
-  frame3d(r.x0, r.y0, r.x1, r.y1, on);
+  tool_button(r.x0, r.y0, &tsize, r.x1 - r.x0, r.y1 - r.y0, ic, names[t], on);
   if (split) box(r.x1 - 5 * sx, r.y1 - 4 * sy, r.x1 - 2 * sx, r.y1 - 2 * sy, pens[PEN_LIGHT]);
 }
 
@@ -274,13 +274,12 @@ static void brushes_draw(void) {
 }
 
 static void toolbox_draw(void) {
-  int t;
   if (!toolbox_on) return;
   toolbox_layout();
   box(tbox.x0, tbox.y0, tbox.x1, tbox.y1, pens[PEN_MID]);
   box(tbox.x0, tbox.y0, tbox.x0 + sx, tbox.y1, pens[PEN_LIGHT]);
   brushes_draw();
-  for (t = 0; t < NTOOLS; ++t) tool_draw(t);
+  strip_show(&strip);
   indicator_draw();
   palette_draw();
 }
@@ -331,7 +330,8 @@ static const struct Item m_texture[] = {V("On", "A-t", C_TEXTURE, &O.texture_on,
 static const struct Item m_effect[] = {S("Stencil", m_stencil), S("Background", m_back), S("Anti-alias", m_aa), S("Perspective", m_persp), S("Texture", m_texture), V("Translucent", "@t", C_TRANS, &O.trans_on, 1),
                                        V("Process", "@p", C_PROCESS, &O.process_on, 1), I("Settings...", "^t", C_EFFECTS), END};
 static const struct Item m_macro[] = {I("Record/Stop", "A-m", C_RECORD), I("Play", "A-1", C_REPLAY), I("Load...", 0, C_MLOAD), I("Save...", 0, C_MSAVE), END};
-static const struct Item m_prefs[] = {V("Coordinates", "|", C_COORDS, &O.coords, 1), V("Fast Feedback", 0, C_FASTFB, &O.fastfb, 1), V("Multicycle", 0, C_MULTI, &O.multicycle, 1), V("Be Square", 0, C_SQUARE, &O.square, 1),
+static const struct Item m_bar[] = {V("Icons and Text", 0, C_BAR_BOTH, &bar_style, BAR_BOTH), V("Icons Only", 0, C_BAR_ICONS, &bar_style, BAR_ICONS), V("Text Only", 0, C_BAR_TEXT, &bar_style, BAR_TEXT), END};
+static const struct Item m_prefs[] = {S("Toolbox", m_bar), V("Coordinates", "|", C_COORDS, &O.coords, 1), V("Fast Feedback", 0, C_FASTFB, &O.fastfb, 1), V("Multicycle", 0, C_MULTI, &O.multicycle, 1), V("Be Square", 0, C_SQUARE, &O.square, 1),
                                       V("Grid Brushes -1", 0, C_EXCL, &O.exclbrush, 1), V("Auto Clear Col.", 0, C_AUTOT, &O.autotransp, 1), V("Grid = Brush", 0, C_AUTOG, &O.autogrid, 1),
                                       V("Origin Top Left", 0, C_ORIGIN, &O.origin_ul, 1), I("Save Settings", 0, C_PREFS), END};
 #undef I
@@ -716,10 +716,7 @@ static void set_tool(int t, int f) {
   note[0] = 0;
   if (t == T_BRUSH) O.frame_only = 0;
   bar_draw();
-  if (toolbox_on) {
-    int i;
-    for (i = 0; i < NTOOLS; ++i) tool_draw(i);
-  }
+  if (toolbox_on) strip_to(&strip, t), strip_show(&strip);
   sys_pointer(t == T_FILL ? PTR_FILL : PTR_CROSS);
 }
 
@@ -1697,7 +1694,7 @@ static void prefs_save(void) {
   const int f = f_open(prefs_name, 1);
   p.magic = PREFS + sizeof(p);
   p.o = O;
-  p.id = mode_now.id, p.kind = mode_now.kind, p.w = D.w, p.h = D.h, p.depth = D.depth, p.rgb = P.rgb, p.rate = play_rate;
+  p.id = mode_now.id, p.kind = mode_now.kind, p.w = D.w, p.h = D.h, p.depth = D.depth, p.rgb = P.rgb | bar_choice << 8, p.rate = play_rate;
   if (!f || f_write(f, &p, sizeof(p)) != (int)sizeof(p)) ui_tell("The settings cannot be saved.");
   else bar_text("Saved");
   if (f) f_close(f);
@@ -1708,6 +1705,7 @@ static int prefs_load(struct Prefs *p) {
   if (!f) return 0;
   ok = f_read(f, p, sizeof(*p)) == (int)sizeof(*p) && p->magic == PREFS + sizeof(*p);
   f_close(f);
+  if (ok) bar_choice = CLAMP(p->rgb >> 8, BAR_AUTO, BAR_TEXT), p->rgb &= 1; /* settings from before this have 0 there */
   return ok;
 }
 
@@ -2075,7 +2073,7 @@ static void command(int c) {
       break;
     }
     case C_SHOW: show_page(); break;
-    case C_FORMAT: if (req_format()) change_format(); break;
+    case C_FORMAT: if (req_format("Screen Format", 1)) change_format(); break;
     case C_ABOUT: req_about(); break;
     case C_QUIT: if (ui_ask("Leave NyxPaint?\nWhat has not been saved is lost.", "Leave", "Stay")) quit = 1; break;
 
@@ -2618,6 +2616,13 @@ static void command(int c) {
       redraw_all();
       break;
     case C_BAR: bar_on = !bar_on, redraw_all(); break;
+    case C_BAR_BOTH:
+    case C_BAR_ICONS:
+    case C_BAR_TEXT:
+      bar_choice = c == C_BAR_BOTH ? BAR_BOTH : c == C_BAR_ICONS ? BAR_ICONS : BAR_TEXT;
+      toolbox_on = 1;
+      redraw_all();
+      break;
     case C_MEMORY: {
       char b[60], *p = str_num(str_add(b, "Chip "), (int)mem_free(0));
       p = str_num(str_add(p, "K Fast "), (int)(mem_free(1) >> 10));
@@ -2807,6 +2812,17 @@ static void key(const struct Ev *e) {
     return;
   }
   switch (k) {
+    case KEY_WHEEL_UP:
+    case KEY_WHEEL_DOWN: {
+      const int d = k == KEY_WHEEL_UP ? -1 : 1;
+      if (!toolbox_on || !inside(&tbox, e->x, e->y)) scroll(shift ? d : 0, shift ? 0 : d); /* with Shift to the sides */
+      else if (e->y < pal_y) strip_wheel(&strip, k);
+      else if (pal_rows * pal_cols < ncol) {
+        page_of_colours = CLAMP(page_of_colours + d, 0, (ncol - 1) / (pal_rows * pal_cols));
+        palette_draw();
+      }
+      return;
+    }
     case KEY_UP: scroll(0, -1); return;
     case KEY_DOWN: scroll(0, 1); return;
     case KEY_LEFT: scroll(-1, 0); return;
@@ -2886,10 +2902,10 @@ static void toolbox_click(const struct Ev *e) {
     brushes_draw();
     return;
   }
-  for (t = 0; t < NTOOLS; ++t) {
-    const struct Rect r = tool_rect(t);
+  t = strip_click(&strip, e);
+  if (t >= 0) {
+    const struct Rect r = strip_rect(&strip, t);
     int low;
-    if (!inside(&r, e->x, e->y)) continue;
     low = (e->x - r.x0) * (r.y1 - r.y0) + (e->y - r.y0) * (r.x1 - r.x0) > (r.x1 - r.x0) * (r.y1 - r.y0); /* below the diagonal */
     if (second) {
       switch (t) {

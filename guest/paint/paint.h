@@ -10,6 +10,8 @@
  *   play.c    the player, a program of its own
  *   encode.c  turns the composed screen into what each display format needs
  *   ui.c      panels, menus, requesters
+ *   format.c  the requester for the screen format
+ *   req.c     the other requesters
  *   app.c     tools, commands, keys
  *   sys_amiga.c, start.S   everything that talks to AmigaOS and the chips
  *   host.c    the same for Linux, for the tests
@@ -79,7 +81,7 @@ extern struct Disp D;
 
 enum { EV_NONE, EV_MOVE, EV_DOWN, EV_UP, EV_KEY, EV_TICK, EV_ACTIVE };
 enum { Q_SHIFT = 3, Q_CAPS = 4, Q_CTRL = 8, Q_ALT = 0x30, Q_LAMIGA = 0x40, Q_AMIGA = 0x80, Q_PAD = 0x100, Q_LMB = 0x4000, Q_RMB = 0x2000 };
-enum { KEY_UP = 0x100, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_F1, KEY_F10 = KEY_F1 + 9, KEY_HELP, KEY_DEL = 127, KEY_BS = 8, KEY_RET = 13, KEY_ESC = 27, KEY_TAB = 9 };
+enum { KEY_UP = 0x100, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_F1, KEY_F10 = KEY_F1 + 9, KEY_HELP, KEY_WHEEL_UP, KEY_WHEEL_DOWN, KEY_DEL = 127, KEY_BS = 8, KEY_RET = 13, KEY_ESC = 27, KEY_TAB = 9 };
 struct Ev { int type, x, y, key, button, qual; };
 
 enum { PTR_ARROW, PTR_CROSS, PTR_PICK, PTR_FILL, PTR_BUSY, PTR_NONE, NPOINTERS };
@@ -255,6 +257,8 @@ extern int plain; /* nothing but the colour matters: set by ink_setup */
 void ink_setup(int right);
 extern px ink;
 extern int ink_right;
+
+#define IS_WHEEL(k) ((k) == KEY_WHEEL_UP || (k) == KEY_WHEEL_DOWN)
 
 /* ---- brushes ---- */
 

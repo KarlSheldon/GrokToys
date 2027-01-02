@@ -1471,9 +1471,9 @@ void M68k::exec_fpu(uint16_t op) {
     bool dynamic = (cmd & 0x0800) != 0;
     uint8_t list = dynamic ? static_cast<uint8_t>(d[(cmd >> 4) & 7]) : static_cast<uint8_t>(cmd & 0xFF);
     if (mode == 4 && to_mem) {
-      for (int i = 0; i < 8; ++i) {
-        if ((list & (1u << i)) == 0) continue;
-        int r = (cmd & 0x1000) ? i : (7 - i);
+      // To -(An) bit n of the list stands for FPn, and FP7 goes first, to the highest address.
+      for (int r = 7; r >= 0; --r) {
+        if ((list & ((cmd & 0x1000) ? 0x80u >> r : 1u << r)) == 0) continue;
         uint32_t hi = 0, mid = 0, lo = 0;
         write_ext80(fp[r], hi, mid, lo);
         a[reg] -= 12;
@@ -1561,7 +1561,7 @@ void M68k::exec_fpu(uint16_t op) {
       int8_t iv = static_cast<int8_t>(round_fpcr(v));
       write_ea(mode, reg, 1, static_cast<uint8_t>(iv));
     }
-    cycles += 8;
+    cycles += cached_cpu_060_plus_ ? 0 : 8;
     return;
   }
 
@@ -1652,6 +1652,10 @@ void M68k::exec_fpu(uint16_t op) {
 
   double res = fp[dst_fp];
   bool store_dst = true;
+  // The 68040 and 68060 have FSop ($40+) and FDop ($44+), which round to single and to double. Without
+  // bits 6 and 2 they are the numbers of the plain operations, but for FSSQRT and FDSQRT ($41, $45).
+  const bool to_single = (fop & 0x44) == 0x40;
+  if (fop & 0x40) fop = (fop & 0x3B) == 0x01 ? 0x04 : fop & 0x3B;
   switch (fop & 0x3F) {
     case 0x00: res = src; break;                            // FMOVE
     case 0x01: res = round_fpcr(src); break;                // FINT
@@ -1716,9 +1720,12 @@ void M68k::exec_fpu(uint16_t op) {
     case 0x3A: res = src; store_dst = false; break;               // FTST
     default: break;
   }
+  if (to_single) res = static_cast<double>(static_cast<float>(res));
   if (store_dst) fp[dst_fp] = res;
   update_fpsr_cc(res);
-  cycles += 12;
+  // 68060: FADD and FMUL take 3 clocks, FDIV 37, FSQRT 68; the two words of the instruction take as long to fetch as the first two.
+  const int fn = fop & 0x3F;
+  cycles += !cached_cpu_060_plus_ ? 12 : fn == 0x04 ? 64 : fn == 0x20 || fn == 0x24 ? 33 : fn == 0x00 || fn == 0x01 || fn == 0x03 || fn == 0x18 || fn == 0x1A || (fn >= 0x22 && fn != 0x25 && fn != 0x26 && (fn < 0x30 || fn > 0x37)) ? 0 : 12;
 }
 
 void M68k::m68451_set_descriptor(int idx, uint16_t lba, uint16_t lam, uint16_t pba,

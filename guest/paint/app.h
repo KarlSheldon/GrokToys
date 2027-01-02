@@ -18,8 +18,9 @@ struct List { int n, sel, top; const char *(*name)(int); int (*pick)(void); };
 #define LIST(x, y, w, h, l) {GD_CUSTOM, x, y, w, h, 0, 0, (int *)(void *)(l), 0, 0, 0, list_show, list_click}
 void list_show(struct Gad *g, struct Rect r);
 int list_click(struct Gad *g, struct Rect r, struct Ev *e);
+int list_keys(struct List *l, struct Panel *p, struct Gad *g, struct Ev *e); /* -1: not for the list */
 
-int req_format(void); /* returns 1 when the display has to be opened anew: see the want_ values */
+int req_format(const char *title, int page); /* returns 1 when the display has to be opened anew: see the want_ values */
 extern struct Mode want_mode;
 extern int want_w, want_h, want_depth, want_rgb, want_keep, want_page;
 void req_palette(void), req_ranges(void);

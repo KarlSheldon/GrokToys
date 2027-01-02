@@ -8298,6 +8298,20 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       return DefWindowProcW(hwnd, msg, wp, lp);
     }
+    case WM_MOUSEWHEEL: {
+      // To the Amiga as the keys $7A (up) and $7B (down), like a NewMouse driver. C:NyxPatch makes them scroll.
+      static int turned = 0;
+      if (!g_mac || g_startup_screen || g_mac->sam460_active() || g_mac->pegasos2_active() || g_mac->showing_rpi_direct() ||
+          g_mac->showing_pc_bridge()) {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+      }
+      turned += static_cast<short>(HIWORD(wp));
+      for (int n = 0; std::abs(turned) >= WHEEL_DELTA; ++n) {
+        if (n < 8) g_mac->queue_key(turned > 0 ? 0x7A : 0x7B);
+        turned -= turned > 0 ? WHEEL_DELTA : -WHEEL_DELTA;
+      }
+      return 0;
+    }
     case WM_MOUSEMOVE: {
       if (!g_mouse_captured) {
         if (g_mac && g_mac->sam460_active() && !g_startup_screen) {

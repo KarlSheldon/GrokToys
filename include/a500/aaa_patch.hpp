@@ -55,6 +55,13 @@ std::vector<uint8_t> nyx_paint_icon();
 std::vector<uint8_t> nyx_play();
 std::vector<uint8_t> nyx_play_icon();
 
+// The 3D program Nyx3D (guest/nyx3d), and the patch that starts after SetPatch: the mouse wheel (guest/nyxpatch).
+std::vector<uint8_t> nyx_3d();
+std::vector<uint8_t> nyx_3d_icon();
+std::vector<uint8_t> nyx_3d_demo();  // a scene, with its icon
+std::vector<uint8_t> nyx_3d_demo_icon();
+std::vector<uint8_t> nyx_patch();
+
 // Write Amiga hunk executables and README into out_dir.
 bool write_aaa_os_patches(const std::string& out_dir);
 

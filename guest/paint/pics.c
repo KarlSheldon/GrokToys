@@ -1929,10 +1929,24 @@ int name_kind(const char *name) { /* what the end of a name stands for */
 }
 
 /* Puts another ending on the name of a picture, which has room for 108 characters. IFF files need none, so there only a wrong one goes away. */
+static void other_ending(char *name, const char *ending) { /* in place of the one it has */
+  int i, dot = -1, at = 0;
+  for (i = 0; name[i]; ++i)
+    if (name[i] == '/' || name[i] == ':') at = i + 1, dot = -1;
+    else if (name[i] == '.' && i > at) dot = i;
+  if (i == at) return;
+  if (dot < 0 || i - dot > 8) dot = i;
+  str_add(name + MIN(dot, at + 98), ending);
+}
 void name_ending(char *name, const char *ending) {
   static const char *const known[] = {".iff", ".ilbm", ".lbm", ".ham", ".ham8", ".png", ".jpg", ".jpeg", ".pdf", ".nyxanim", ".anim"};
   const int n = str_len(name), iff = name_kind(ending) == FILE_IFF;
   int i, cut = n;
+  for (i = 0; i < COUNT(known) && !str_same(known[i], ending); ++i) {}
+  if (i == COUNT(known)) {
+    other_ending(name, ending);
+    return;
+  }
   if (!n || (name_kind(name) == name_kind(ending))) return;
   for (i = 0; i < COUNT(known); ++i) {
     const int k = str_len(known[i]);

@@ -22,7 +22,9 @@ Overscan makes a PAL or NTSC screen as large as it can be. The page can be large
 
 ## Tools
 
-The toolbox is on the right. The left button paints with the foreground colour, the right one with the background colour. A click with the right button on some tools opens their settings. A shape tool with the lower right half draws filled shapes.
+The toolbox is on the right, in one column. Scroll it with the mouse wheel, its arrows or its slider. **Prefs > Toolbox** chooses *Icons and Text*, *Icons Only* or *Text Only*. The wheel also scrolls the palette, file lists and a page that is larger than the screen; with Shift the page goes sideways.
+
+The left button paints with the foreground colour, the right one with the background colour. A click with the right button on some tools opens their settings. A shape tool with the lower right half draws filled shapes.
 
 | Key | Tool | Key | Tool |
 | --- | --- | --- | --- |

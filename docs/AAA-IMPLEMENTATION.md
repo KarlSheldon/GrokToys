@@ -79,6 +79,12 @@ The third resident, `guest/aaamodes/scsi64.c`, patches the `scsi.device` of the 
 
 `format_new_workbench_partitions` formats the other partitions of a Workbench disk if they have never been used. So an `.hdz` can leave out everything behind the first partition.
 
+## Mouse wheel
+
+The front end sends the wheel to the Amiga as the raw keys `$7A` (up) and `$7B` (down), as a NewMouse driver does. Kickstart 3.1 passes them on and does not repeat them, so there is no release code.
+
+`guest/nyxpatch` is `C:NyxPatch`, started after SetPatch by `add_start_patch` in `aaa_disk_patch.cpp`. It adds an input handler in front of Intuition and stays in memory. For a wheel key it looks for the scroll bar (an old proportional gadget or an object of `propgclass`) of the window under the pointer, and puts a short drag of its knob in the place of the key. Without a scroll bar the program gets the key.
+
 ## Scrolling, sprites and Mary DMA
 
 These are also additions of this project. AAAFEATURES (`$DFF484`, read only) has bit 0 set for line scroll and sprites bit 1 for Mary sample DMA, and bit 2 for Mary voices 0-3 and the CLUT for bitplanes.

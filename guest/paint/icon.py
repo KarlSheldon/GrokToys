@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the Workbench icon of NyxPaint or of NyxPlay: icon.py OUTPUT [play]. Four colours: grey, black, white, blue."""
+"""Draw the Workbench icon of NyxPaint, NyxPlay or Nyx3D: icon.py OUTPUT [play|model|scene]. Four colours: grey, black, white, blue."""
 import struct
 import sys
 
@@ -66,6 +66,40 @@ def film(selected):
     return rows
 
 
+def model(selected):
+    """A ball and a cube on a chequered floor."""
+    rows = [[0] * W for _ in range(H)]
+    for y in range(17, 30):
+        z = 60 / (y - 12)
+        for x in range(W):
+            if abs(x - 30) < 12 + (y - 12) * 1.5:
+                rows[y][x] = 3 if (int((x - 30) * z / 30 + 100) + int(z * 1.6)) % 2 else 2
+    for y in range(4, 21):  # the cube: top, front, side
+        for x in range(31, 56):
+            top = 4 <= y < 8 and 31 + (8 - y) * 2 <= x < 48 + (8 - y) * 2
+            front = y >= 8 and x < 48
+            side = x >= 48 and 8 - (x - 47) / 2 <= y < 21 - (x - 47) / 2
+            if top or front or side:
+                edge = x in (31, 47) and y >= 8 or y in (8, 20) and x < 48 or x == 55 and side or y == 4 and top
+                rows[y][x] = 1 if edge else 2 if top else (0 if (x + y) % 2 or not side else 1) if side else 0
+    ellipse(rows, 20 if not selected else 17, 15, 15, 9.5, 3, 1)
+    ellipse(rows, 15 if not selected else 12, 11, 4, 2.2, 2)
+    return rows
+
+
+def scene(selected):
+    """The same as a picture in a frame: a scene for Nyx3D."""
+    rows = model(selected)
+    for y in range(H):
+        for x in range(W):
+            edge = min(x // 2, y, (W - 1 - x) // 2, H - 1 - y)
+            if edge < 2:
+                rows[y][x] = 1 if edge == 0 else 2
+            elif rows[y][x] == 0 and y < 17:
+                rows[y][x] = 0
+    return rows
+
+
 def planes(rows):
     out = bytearray()
     for bit in (0, 1):
@@ -80,12 +114,17 @@ def planes(rows):
 
 gadget = struct.pack(">I4h3H5IHI", 0, 0, 0, W, H, 6, 3, 1, 1, 1, 0, 0, 0, 0, 1)  # two images
 disk_object = struct.pack(">HH", 0xE310, 1) + gadget
-disk_object += struct.pack(">BBIIIIIII", 3, 0, 0, 1, 0x80000000, 0x80000000, 0, 0, 16384)  # a tool
+tool = b"SYS:Nyx3D\0" if sys.argv[2:] == ["scene"] else b""  # which opens this project
+disk_object += struct.pack(">BBIIIIIII", 4 if tool else 3, 0, 1 if tool else 0, 1, 0x80000000, 0x80000000, 0, 0, 16384)
 head = struct.pack(">5hIBBI", 0, 0, W, H, 2, 1, 3, 0, 0)
-player = sys.argv[2:] == ["play"]
-picture = film if player else image
-tooltypes = [b"(GrokToys player for animations and pictures)" if player else b"(GrokToys paint program for ECS, AGA and AAA/Nyx)"]
+picture, what = {"play": (film, b"(GrokToys player for animations and pictures)"),
+                 "model": (model, b"(GrokToys 3D program for ECS, AGA and AAA/Nyx)"),
+                 "scene": (scene, b"(Scene for Nyx3D)")}.get(
+    "".join(sys.argv[2:]), (image, b"(GrokToys paint program for ECS, AGA and AAA/Nyx)"))
+tooltypes = [what]
 data = disk_object + head + planes(picture(False)) + head + planes(picture(True))
+if tool:
+    data += struct.pack(">I", len(tool)) + tool
 data += struct.pack(">I", (len(tooltypes) + 1) * 4)
 for t in tooltypes:
     data += struct.pack(">I", len(t) + 1) + t + b"\0"

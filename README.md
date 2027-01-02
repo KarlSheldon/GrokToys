@@ -38,7 +38,7 @@ The standard Workbench ScreenMode preferences list every native mode:
 No setup is needed. Starting the emulator does two things:
 
 1. Every start: a module with the screen modes, the memory set-up and 64-bit disk access is added to the Kickstart 3.x image in memory. The ROM file is not changed.
-2. First start only: the Workbench 3.1 hard disk image is set up. The monitor drivers in `Storage/Monitors` are copied to `Devs/Monitors`, and `68060.library`, the AAA tools and an IControl preferences file are added if they are missing. Your files are never replaced; only unchanged files of this emulator, and the three disk programs named [below](#large-hard-disks), are brought up to date at later starts. `S/AAA-FirstLaunch` on that disk lists what was added; delete it to run the setup again.
+2. First start only: the Workbench 3.1 hard disk image is set up. The monitor drivers in `Storage/Monitors` are copied to `Devs/Monitors`, and `68060.library`, the AAA tools and an IControl preferences file are added if they are missing. Your files are never replaced, with two exceptions: `S/Startup-Sequence` gets three lines for the [mouse wheel](#mouse-wheel), and the disk programs named [below](#large-hard-disks) are repaired. Unchanged files of this emulator are brought up to date at later starts. `S/AAA-FirstLaunch` on that disk lists what was added; delete it to run the setup again.
 
 The IControl file turns Mode Promotion off, because AmigaOS otherwise moves default PAL screens to DblPAL. Turn it on in Prefs/IControl if you want that.
 
@@ -120,6 +120,18 @@ Sound has priority over the picture. When other programs leave too little time, 
 It reads and writes IFF ILBM and ANIM files, uses the 64-bit instructions of the 68060-64, and keeps frames and undo steps in the memory above 4 GB. [docs/NYXPAINT.md](docs/NYXPAINT.md) has the tools, keys and details.
 
 `NyxPlay`, next to it, plays animations without the paint program: IFF ANIM files of DeluxePaint and others, and NyxAnim files (`.nyxanim`) from NyxPaint, which keep every frame ready for the display and so play smoothly in all modes. It shows pictures as well.
+
+The tools of NyxPaint and Nyx3D are in one column that scrolls. *Prefs > Toolbox* in NyxPaint and *View > Tools with* in Nyx3D choose icons, text or both.
+
+## Nyx3D
+
+`Nyx3D` on the Workbench disk is a 3D modeller, animator and ray tracer. It designs and renders in all PAL, NTSC, AGA and AAA/Nyx modes, and saves IFF, PNG, JPEG and PDF, NyxPaint brushes, and animations for NyxPaint and NyxPlay. It is added once to disks that were already set up (`S/AAA-Nyx3D`). Double-click `Nyx3D-Demo.n3d` for an example. [docs/NYX3D.md](docs/NYX3D.md) has the tools and keys.
+
+## Mouse wheel
+
+The wheel scrolls Workbench drawers, file requesters, MultiView and most other windows with a scroll bar, when the pointer is over them. Shift and the wheel go sideways. NyxPaint and Nyx3D use the wheel themselves.
+
+Workbench 3.1 knows no wheel, so a small program `C:NyxPatch` adds it. It works like `SetPatch` and starts right after it: the emulator adds both the program and three lines in `S:Startup-Sequence` once, at the first start (`S/AAA-NyxPatch` records that). To turn it off, delete `C:NyxPatch`. Kickstart is not changed for this.
 
 ## AAABoing demo
 

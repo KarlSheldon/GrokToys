@@ -1,6 +1,8 @@
 #include "a500/aaa_disk_patch.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <exception>
@@ -17,6 +19,8 @@ constexpr const char* kMarker = "S/AAA-FirstLaunch";
 constexpr const char* kDemoMarker = "S/AAA-BoingDemo";
 constexpr const char* kPaintMarker = "S/AAA-NyxPaint";
 constexpr const char* kPlayMarker = "S/AAA-NyxPlay";
+constexpr const char* kModelMarker = "S/AAA-Nyx3D";
+constexpr const char* kPatchMarker = "S/AAA-NyxPatch";
 constexpr const char* kPcMarker = "S/AAA-PCShare";
 constexpr const char* kCdMarker = "S/AAA-CDROM";
 
@@ -129,6 +133,8 @@ bool replace_known(FfsVolume& vol, const char* path, const std::vector<uint8_t>&
       {"Libs/68060.library", 496, 0xA32B716034464C83ull},
       {"NyxPaint", 248460, 0x5B66A05CF32DB005ull},  // without PNG and JPEG
       {"NyxPaint", 299476, 0xC363B854FAE7CFA2ull},  // without NyxAnim and PDF
+      {"NyxPaint", 335528, 0x2DCAEA6C82E202E4ull},  // without the toolbox of coloured pictures and the wheel
+      {"NyxPlay", 224372, 0xD0851EFC2073F790ull},  // without the toolbox of coloured pictures and the wheel
       {"L/pc-handler", 1012, 0x3243341322FEA7C7ull},  // needed a 68020
       {"Libs/68060.library", 1316, 0x9F2A668A7029D94Bull},  // called a 68030 a 68060
   };
@@ -150,7 +156,8 @@ void update_files(FfsVolume& vol, AaaDiskReport& report) {
   const bool demo = replace_known(vol, "AAABoing", aaa_boing_demo());
   const bool library = replace_known(vol, "Libs/68060.library", build_68060_library());
   const bool paint = replace_known(vol, "NyxPaint", nyx_paint());
-  if (!demo && !library && !paint) return;
+  const bool play = replace_known(vol, "NyxPlay", nyx_play());
+  if (!demo && !library && !paint && !play) return;
   vol.commit();
   report.applied = true;
   if (demo) {
@@ -160,6 +167,10 @@ void update_files(FfsVolume& vol, AaaDiskReport& report) {
   if (paint) {
     report.added.push_back("NyxPaint");
     report.message += "; NyxPaint updated";
+  }
+  if (play) {
+    report.added.push_back("NyxPlay");
+    report.message += "; NyxPlay updated";
   }
   if (library) {
     report.added.push_back("Libs/68060.library");
@@ -221,6 +232,51 @@ void add_pc_share(FfsVolume& vol, AaaDiskReport& report) {
   report.added.insert(report.added.end(), {"L/pc-handler", "Devs/DOSDrivers/PC"});
   report.applied = true;
   report.message += "; shared folder PC: added";
+}
+
+// Where C:NyxPatch is started: after the line that runs SetPatch, or first when there is none.
+std::size_t after_setpatch(const std::string& script) {
+  for (std::size_t at = 0; at < script.size();) {
+    const auto end = std::min(script.find('\n', at), script.size() - 1) + 1;
+    std::string word = script.substr(at, end - at);
+    word.erase(0, word.find_first_not_of(" \t"));
+    word = word.substr(0, word.find_first_of(" \t\r\n;"));
+    word.erase(0, word.find_last_of(":/") + 1);
+    for (char& c : word) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (word == "setpatch") return end;
+    at = end;
+  }
+  return 0;
+}
+
+// What Workbench 3.1 lacks is added the way SetPatch does it: by a program that runs right after
+// SetPatch and leaves its code in memory. Once, also on disks that an earlier version set up.
+void add_start_patch(FfsVolume& vol, AaaDiskReport& report) {
+  if (!vol.bitmap_valid() || vol.find(kPatchMarker)) return;
+  const auto startup = vol.find("S/Startup-Sequence");
+  if (!startup || startup.is_dir) return;
+  const auto now = amiga_now();
+  const bool added = vol.add_file("C/NyxPatch", nyx_patch(), 0, now);
+  const auto old = vol.read(startup);
+  std::string script(old.begin(), old.end());
+  const bool has_it = script.find("C:NyxPatch") != std::string::npos;
+  if (!has_it) {
+    std::size_t at = after_setpatch(script);
+    std::string lines = "If EXISTS C:NyxPatch\n  C:NyxPatch\nEndIf\n";
+    if (at && script[at - 1] != '\n') lines = "\n" + lines;
+    script.insert(at, lines);
+    vol.replace_file(startup, {script.begin(), script.end()}, now);
+  }
+  const std::string note =
+      "GrokToys added the program C:NyxPatch to this disk, and three lines to S:Startup-Sequence\n"
+      "that start it after SetPatch. It makes the mouse wheel work in the windows of Workbench.\n"
+      "You can delete C:NyxPatch. Delete this file as well to get it again at the next start.\n";
+  vol.add_file(kPatchMarker, {note.begin(), note.end()}, 0, now);
+  vol.commit();
+  if (added) report.added.push_back("C/NyxPatch");
+  if (!has_it) report.added.push_back("S/Startup-Sequence");
+  report.applied = true;
+  report.message += "; NyxPatch (mouse wheel) added after SetPatch";
 }
 
 // Repairs for disks above 4 GB in Workbench's own disk programs, and the name of the 68060 in
@@ -296,8 +352,19 @@ AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path) {
       FfsVolume vol(hdf_path, i);
       add_program(vol, report, kPaintMarker, "NyxPaint", "paint program", nyx_paint(), nyx_paint_icon());
       add_program(vol, report, kPlayMarker, "NyxPlay", "player", nyx_play(), nyx_play_icon());
+      if (vol.bitmap_valid() && !vol.find(kModelMarker)) { // an example, in the same commit as the program
+        vol.add_file("Nyx3D-Demo.n3d", nyx_3d_demo(), 0, amiga_now());
+        vol.add_file("Nyx3D-Demo.n3d.info", nyx_3d_demo_icon(), 0, amiga_now());
+      }
+      add_program(vol, report, kModelMarker, "Nyx3D", "3D program", nyx_3d(), nyx_3d_icon());
     } catch (const std::exception& e) {
-      report.message += std::string("; NyxPaint or NyxPlay not added: ") + e.what();
+      report.message += std::string("; NyxPaint, NyxPlay or Nyx3D not added: ") + e.what();
+    }
+    try {
+      FfsVolume vol(hdf_path, i);
+      add_start_patch(vol, report);
+    } catch (const std::exception& e) {
+      report.message += std::string("; NyxPatch not added: ") + e.what();
     }
     try {
       FfsVolume vol(hdf_path, i);

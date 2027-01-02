@@ -535,6 +535,7 @@ static int translate(u8 *m, struct Ev *e) {
     e->type = EV_KEY;
     if (code >= 0x50 && code <= 0x59) return e->key = KEY_F1 + (int)code - 0x50, 1;
     if (code == 0x5F) return e->key = KEY_HELP, 1;
+    if (code == 0x7A || code == 0x7B) return e->key = KEY_WHEEL_UP + (int)code - 0x7A, 1; /* the wheel, as NewMouse drivers and the emulator report it */
     if (code == 0x45) return e->key = KEY_ESC, 1;
     if (code == 0x46) return e->key = KEY_DEL, 1;
     for (i = 0; i < 4; ++i)

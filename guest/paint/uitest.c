@@ -19,7 +19,7 @@ static long left_;
 static unsigned r(unsigned n) { return (seed = seed * 1664525u + 1013904223u) / 65536 % n; }
 static int fuzz(struct Ev *e) {
   static int down;
-  static const short special[] = {KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_F1, KEY_F1 + 1, KEY_F1 + 2, KEY_F1 + 3, KEY_F1 + 4, KEY_F1 + 5, KEY_F1 + 6, KEY_F1 + 7, KEY_F10, KEY_HELP, KEY_RET, KEY_RET, KEY_ESC, KEY_ESC, KEY_BS, KEY_TAB};
+  static const short special[] = {KEY_WHEEL_UP, KEY_WHEEL_DOWN, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_F1, KEY_F1 + 1, KEY_F1 + 2, KEY_F1 + 3, KEY_F1 + 4, KEY_F1 + 5, KEY_F1 + 6, KEY_F1 + 7, KEY_F10, KEY_HELP, KEY_RET, KEY_RET, KEY_ESC, KEY_ESC, KEY_BS, KEY_TAB};
   static const short quals[] = {Q_CTRL, 0x10, 0x80, Q_PAD, Q_PAD | 1, 0x11};
   const unsigned k = r(100);
   memset(e, 0, sizeof(*e));
