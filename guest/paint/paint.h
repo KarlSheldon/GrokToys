@@ -5,6 +5,7 @@
  *   brush.c   custom brushes, perspective, text
  *   anim.c    frames, moves, light table
  *   iff.c     ILBM and ANIM files
+ *   pics.c    PNG and JPEG files
  *   encode.c  turns the composed screen into what each display format needs
  *   ui.c      panels, menus, requesters
  *   app.c     tools, commands, keys
@@ -369,7 +370,17 @@ struct Image {
   px *p;
   struct Colours c;
   int has_colours, has_ranges, trans;
+  u32 ground; /* the colour below clear pixels */
 };
+struct Room { int w, h, ax, ay; }; /* and the width and height of a pixel */
+enum { FILE_IFF, FILE_PNG, FILE_JPEG };
+const char *picture_load(const char *name, struct Image *im); /* of any kind; returns 0, or what went wrong */
+const char *picture_read(const u8 *d, int n, struct Image *im, const struct Room *fit); /* fit: PNG and JPEG become as large as this; or 0 */
+int picture_size(const u8 *d, int n, int *w, int *h); /* of a PNG or JPEG file; 0: it is neither */
+const char *picture_save(const char *name, const px *p, int w, int h, int rgb, int kind, int quality, int brush); /* PNG or JPEG */
+px picture_px(const struct Image *im, px c); /* a pixel on the ground of the picture, as 00RRGGBB */
+int name_kind(const char *name); /* what the end of a file name stands for */
+void name_ending(char *name, const char *ending);
 const char *ilbm_load(const char *name, struct Image *im); /* returns 0, or what went wrong */
 const char *ilbm_read(const u8 *d, int n, struct Image *im);
 const char *ilbm_save(const char *name, const px *p, int w, int h, int rgb, int as, const struct Brush *b);

@@ -7,9 +7,9 @@ const char *app_trouble;
 enum { T_DOT, T_FREE, T_LINE, T_CURVE, T_FILL, T_AIR, T_RECT, T_CIRC, T_ELL, T_POLY, T_BRUSH, T_TEXT, T_GRID, T_SYM, T_MAG, T_ZOOM, T_UNDO, T_CLR, NTOOLS };
 
 enum {
-  C_NONE, C_LOAD, C_SAVE, C_SAVE_HAM8, C_SAVE_HAM6, C_DELETE, C_FLIPH, C_FLIPV, C_SWAP, C_COPY_SPARE, C_MERGE_F, C_MERGE_B, C_DEL_PAGE, C_SIZE, C_SHOW,
+  C_NONE, C_LOAD, C_SAVE, C_SAVE_HAM8, C_SAVE_HAM6, C_SAVE_PNG, C_SAVE_JPEG, C_DELETE, C_FLIPH, C_FLIPV, C_SWAP, C_COPY_SPARE, C_MERGE_F, C_MERGE_B, C_DEL_PAGE, C_SIZE, C_SHOW,
   C_FORMAT, C_ABOUT, C_QUIT,
-  C_BLOAD, C_BSAVE, C_BCOPY, C_BPASTE, C_BRESTORE, C_BTO_SPARE, C_BSWAP, C_MORPH, C_STRETCH, C_HALVE, C_DOUBLE, C_DOUBLEX, C_DOUBLEY, C_BSIZE,
+  C_BLOAD, C_BSAVE, C_BSAVE_PNG, C_BSAVE_JPEG, C_BCOPY, C_BPASTE, C_BRESTORE, C_BTO_SPARE, C_BSWAP, C_MORPH, C_STRETCH, C_HALVE, C_DOUBLE, C_DOUBLEX, C_DOUBLEY, C_BSIZE,
   C_BFLIPX, C_BFLIPY, C_OUTLINE, C_TRIM, C_ROT90, C_ROTATE, C_SHEAR, C_BENDH, C_BENDV, C_HANDLE, C_PLACE, C_SOLID, C_BTRANS, C_BG_FG, C_BG_X_FG,
   C_BREMAP, C_BPAL, C_FRAME_ONLY, C_BFREE, C_PATTERN,
   C_MODE, /* and the next ones */
@@ -288,7 +288,7 @@ static void toolbox_draw(void) {
 #define S(n, s) {n, 0, 0, 0, 0, s}
 static const struct Item m_flip[] = {I("Left-Right", 0, C_FLIPH), I("Top-Bottom", 0, C_FLIPV), END};
 static const struct Item m_spare[] = {I("Swap", "j", C_SWAP), I("Copy There", "^j", C_COPY_SPARE), I("Merge in Front", 0, C_MERGE_F), I("Merge Behind", 0, C_MERGE_B), I("Delete This", 0, C_DEL_PAGE), END};
-static const struct Item m_save[] = {I("As It Is", "A-s", C_SAVE), I("HAM8", 0, C_SAVE_HAM8), I("HAM6", 0, C_SAVE_HAM6), END};
+static const struct Item m_save[] = {I("As It Is", "A-s", C_SAVE), I("HAM8", 0, C_SAVE_HAM8), I("HAM6", 0, C_SAVE_HAM6), I("PNG", 0, C_SAVE_PNG), I("JPEG", 0, C_SAVE_JPEG), END};
 static const struct Item m_picture[] = {I("Load...", "A-l", C_LOAD), S("Save", m_save), I("Delete File..", "A-d", C_DELETE), S("Flip", m_flip), S("Spare Page", m_spare),
                                         I("Page Size...", 0, C_SIZE), I("Show Page", "S", C_SHOW), I("Screen Format...", 0, C_FORMAT), I("Undo", "u", C_UNDO), I("Redo", "U", C_REDO),
                                         I("Clear", "K", C_CLEAR), I("About...", "?", C_ABOUT), I("Quit", "A-q", C_QUIT), END};
@@ -297,7 +297,8 @@ static const struct Item m_bsize[] = {I("Stretch", "Z", C_STRETCH), I("Halve", "
 static const struct Item m_bchange[] = {I("Flip Sideways", "x", C_BFLIPX), I("Flip Over", "y", C_BFLIPY), I("Turn 90", "z", C_ROT90), I("Turn Freely", 0, C_ROTATE), I("Shear", 0, C_SHEAR),
                                         I("Bend Sideways", 0, C_BENDH), I("Bend Up/Down", 0, C_BENDV), I("Outline", "o", C_OUTLINE), I("Trim", "O", C_TRIM), I("Fill Holes", 0, C_SOLID), END};
 static const struct Item m_bcolour[] = {I("Bg -> Fg", 0, C_BG_FG), I("Bg <-> Fg", 0, C_BG_X_FG), I("Remap", 0, C_BREMAP), I("Swap Clear/Bg", 0, C_BTRANS), I("Use Its Palette", 0, C_BPAL), END};
-static const struct Item m_brush[] = {I("Load...", "A-b", C_BLOAD), I("Save...", 0, C_BSAVE), I("Copy", "A-c", C_BCOPY), I("Paste", "A-v", C_BPASTE), I("Restore", "B", C_BRESTORE),
+static const struct Item m_bsave[] = {I("IFF", 0, C_BSAVE), I("PNG", 0, C_BSAVE_PNG), I("JPEG", 0, C_BSAVE_JPEG), END};
+static const struct Item m_brush[] = {I("Load...", "A-b", C_BLOAD), S("Save", m_bsave), I("Copy", "A-c", C_BCOPY), I("Paste", "A-v", C_BPASTE), I("Restore", "B", C_BRESTORE),
                                       S("Spare Brush", m_bspare), S("Size", m_bsize), S("Change", m_bchange), S("Colours", m_bcolour), I("Next Handle", "@x", C_HANDLE),
                                       I("Place Handle", "@z", C_PLACE), I("Use as Pattern", 0, C_PATTERN), V("Frame Only", "@f", C_FRAME_ONLY, &O.frame_only, 1), I("Free", 0, C_BFREE), END};
 static const struct Item m_mode[] = {V("Matte", "F1", C_MODE + M_MATTE, &O.mode, M_MATTE), V("Colour", "F2", C_MODE + M_COLOUR, &O.mode, M_COLOUR), V("Replace", "F3", C_MODE + M_REPLACE, &O.mode, M_REPLACE),
@@ -1339,7 +1340,7 @@ static void picture_show(struct Image *im) {
   for (y = 0; y < h; ++y)
     for (x = 0; x < w; ++x) {
       const px c = im->p[y * w + x];
-      P.base[y * w + x] = c >> 24 == 255 ? 0 : im->rgb == rgb ? c & RGB_MASK : rgb ? im->c.rgb[c & 255] : (px)nearest(c);
+      P.base[y * w + x] = c >> 24 == 255 && !im->ground ? 0 : rgb ? picture_px(im, c) : im->rgb || c >> 24 ? (px)nearest(picture_px(im, c)) : c;
     }
   copy_mem(P.work, P.base, (u32)(w * h) * 4);
   if (P.rgb && !KIND_IS_RGB(D.kind)) best_palette(ncol, 0);
@@ -1351,9 +1352,24 @@ static void picture_show(struct Image *im) {
 
 static void load_picture(const char *name) {
   struct Image im;
-  const char *e;
+  const char *e = "The file cannot be read.";
+  struct Room room, *fit = 0;
+  int n, w, h;
+  u8 *d;
   sys_pointer(PTR_BUSY);
-  e = ilbm_load(name, &im);
+  d = file_read(name, &n);
+  if (d && picture_size(d, n, &w, &h) && (w > D.w || h > D.h)) { /* a photo is mostly larger than any screen */
+    char b[200], *p = str_add(b, "The picture is ");
+    p = str_num(str_add(str_num(p, w), " x "), h);
+    str_add(p, ",\nlarger than the screen.");
+    room.w = D.w, room.h = D.h, room.ax = D.ax, room.ay = D.ay;
+    if (ui_ask(b, "Fit It", "Full Size")) fit = &room;
+    sys_pointer(PTR_BUSY);
+  }
+  if (d) e = picture_read(d, n, &im, fit);
+  mem_put(d);
+  note[0] = 0;
+  bar_draw();
   if (e) {
     ui_tell(e);
     return;
@@ -1385,10 +1401,33 @@ static void load_anim(const char *name, int append) {
   if (e) ui_tell(e);
 }
 
-static int load_name(const char *title, char *name) { return ui_file(title, "Load", name, 1); }
-static int save_name(const char *title, char *name) { return ui_file(title, "Save", name, 0); }
+static int load_name(const char *title, char *name) { return ui_file(title, "Load", name, 1, 0); }
+static int save_name(const char *title, char *name) { return ui_file(title, "Save", name, 0, 0); }
 static void report(const char *e) {
   if (e) ui_tell(e);
+}
+static const char *load_image(const char *name, struct Image *im) {
+  const char *e;
+  sys_pointer(PTR_BUSY);
+  e = picture_load(name, im);
+  note[0] = 0;
+  bar_draw();
+  return e;
+}
+
+/* PNG or JPEG, by the end of the name. Returns 0 when it is neither. */
+static int save_other(const char *name, const px *p, int w, int h, int brush) {
+  static int quality = 90;
+  const int kind = name_kind(name);
+  const char *e;
+  if (kind == FILE_IFF) return 0;
+  if (kind == FILE_JPEG && !ui_number("JPEG", "Quality", &quality, 1, 100)) return 1;
+  sys_pointer(PTR_BUSY);
+  e = picture_save(name, p, w, h, P.rgb, kind, quality, brush);
+  note[0] = 0;
+  bar_draw();
+  report(e);
+  return 1;
 }
 
 /* ---- playing ---- */
@@ -1856,15 +1895,20 @@ static void command(int c) {
         ui_tell("HAM is for pages in true colour.");
         break;
       }
-      if (save_name("Save Picture", pic_name)) {
+      if (ui_file("Save Picture", "Save", pic_name, 0, c == C_SAVE ? 0 : ".iff")) {
         int as = c == C_SAVE_HAM8 ? AS_HAM8 : c == C_SAVE_HAM6 ? AS_HAM6 : D.kind == K_HAM6 ? AS_HAM6 : D.kind == K_HAM8 ? AS_HAM8 : AS_PAGE;
+        if (save_other(pic_name, P.base, P.w, P.h, 0)) break;
         sys_pointer(PTR_BUSY);
         report(ilbm_save(pic_name, P.base, P.w, P.h, P.rgb, as, 0));
       }
       break;
+    case C_SAVE_PNG:
+    case C_SAVE_JPEG:
+      if (ui_file("Save Picture", "Save", pic_name, 0, c == C_SAVE_PNG ? ".png" : ".jpg")) save_other(pic_name, P.base, P.w, P.h, 0);
+      break;
     case C_DELETE: {
       static char name[PATH];
-      if (ui_file("Delete File", "Delete", name, 1) && ui_ask("Delete this file for good?", "Delete", "Cancel") && !f_delete(name)) ui_tell("It cannot be deleted.");
+      if (ui_file("Delete File", "Delete", name, 1, 0) && ui_ask("Delete this file for good?", "Delete", "Cancel") && !f_delete(name)) ui_tell("It cannot be deleted.");
       break;
     }
     case C_FLIPH:
@@ -1901,7 +1945,7 @@ static void command(int c) {
     case C_BLOAD:
       if (load_name("Load Brush", brush_name)) {
         struct Image im;
-        const char *e = ilbm_load(brush_name, &im);
+        const char *e = load_image(brush_name, &im);
         struct Brush *b = e ? 0 : brush_new(im.w, im.h);
         report(e);
         if (!b) break;
@@ -1914,7 +1958,12 @@ static void command(int c) {
       break;
     case C_BSAVE:
       if (!custom) bar_text("There is no brush");
-      else if (save_name("Save Brush", brush_name)) report(ilbm_save(brush_name, custom->p, custom->w, custom->h, P.rgb, AS_BRUSH, custom));
+      else if (ui_file("Save Brush", "Save", brush_name, 0, ".iff")) report(ilbm_save(brush_name, custom->p, custom->w, custom->h, P.rgb, AS_BRUSH, custom));
+      break;
+    case C_BSAVE_PNG:
+    case C_BSAVE_JPEG:
+      if (!custom) bar_text("There is no brush");
+      else if (ui_file("Save Brush", "Save", brush_name, 0, c == C_BSAVE_PNG ? ".png" : ".jpg")) save_other(brush_name, custom->p, custom->w, custom->h, 1);
       break;
     case C_BCOPY: {
       int bytes;
@@ -2128,7 +2177,7 @@ static void command(int c) {
     case C_PLOAD:
       if (load_name("Load Palette", pal_name)) { /* of any picture */
         struct Image im;
-        const char *e = ilbm_load(pal_name, &im);
+        const char *e = load_image(pal_name, &im);
         report(e);
         if (e) break;
         last_colours = C;
@@ -2215,7 +2264,7 @@ static void command(int c) {
         mem_put(t);
       } else {
         struct Image im;
-        const char *e = ilbm_load(nm, &im);
+        const char *e = load_image(nm, &im);
         int x, y;
         report(e);
         if (e) break;
@@ -2273,7 +2322,7 @@ static void command(int c) {
       struct Image im;
       const char *e;
       if (!load_name("Load Texture", name)) break;
-      e = ilbm_load(name, &im);
+      e = load_image(name, &im);
       report(e);
       if (e) break;
       texture_from(im.p, im.w, im.h, im.rgb, im.c.rgb);
@@ -2870,13 +2919,14 @@ void app_run(const char *file) {
   if (file && *file) {
     int n;
     u8 *d = file_read(file, &n);
-    const int anim = d && n > 12 && d[8] == 'A' && d[9] == 'N';
+    const int anim = d && n > 12 && d[0] == 'F' && d[8] == 'A' && d[9] == 'N';
     mem_put(d);
     if (anim) load_anim(file, 0);
     else {
       if (str_len(file) < PATH) str_add(pic_name, file);
       load_picture(file);
     }
+    sys_pointer(PTR_CROSS);
   } else if (!have) command(C_FORMAT);
   while (!quit) {
     int got = next_event(&e, !cycling && tape_at < 0);

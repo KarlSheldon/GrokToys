@@ -626,7 +626,7 @@ static int file_key(struct Panel *p, struct Ev *e) {
   return 0;
 }
 
-int ui_file(const char *title, const char *button, char *path, int must_exist) {
+int ui_file(const char *title, const char *button, char *path, int must_exist, const char *ending) {
   const int w = MIN(D.w / (4 * sx) - 2, 100), lh = CLAMP(D.h / sy - 100, 72, 180);
   static char last[PATH]; /* where a file without a drawer is looked for: where the one before was */
   struct Gad g[7] = {
@@ -652,6 +652,7 @@ int ui_file(const char *title, const char *button, char *path, int must_exist) {
   }
   for (i = 0; path[cut + i] && i < 107; ++i) file[i] = path[cut + i];
   file[i] = 0;
+  if (ending) name_ending(file, ending);
   files = mem_get(MAXFILES * sizeof(*files));
   file_panel = &p;
   sys_pointer(PTR_BUSY);
@@ -660,6 +661,24 @@ int ui_file(const char *title, const char *button, char *path, int must_exist) {
     char *e;
     ok = ui_run(&p) == OK;
     if (!ok) break;
+    /* A name with a volume, such as PC:sun or PC:Pictures/sun, says by itself where it is. */
+    for (i = cut = 0; file[i]; ++i)
+      if (file[i] == ':') cut = i + 1;
+    if (cut) {
+      int n;
+      for (; i > cut && file[i - 1] != '/'; --i) {}
+      for (n = 0; n < i; ++n) dir[n] = file[n];
+      if (n > cut && dir[n - 1] == '/') --n;
+      dir[n] = 0;
+      for (n = 0; file[i + n]; ++n) file[n] = file[i + n];
+      file[n] = 0;
+      if (!n) { /* only a place: show what is there */
+        sys_pointer(PTR_BUSY);
+        read_dir();
+        continue;
+      }
+    }
+    if (ending) name_ending(file, ending);
     e = str_add(path, dir);
     if (e > path && e[-1] != ':' && e[-1] != '/') e = str_add(e, "/");
     str_add(e, file);

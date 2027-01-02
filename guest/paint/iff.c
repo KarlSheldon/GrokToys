@@ -1,5 +1,5 @@
 /* ILBM and ANIM files. Everything that is read is checked: a file can be cut short or plain wrong. */
-#include "paint.h"
+#include "files.h"
 
 #define ID(a, b, c, d) ((u32)(a) << 24 | (u32)(b) << 16 | (u32)(c) << 8 | (u32)(d))
 #define FORM ID('F', 'O', 'R', 'M')
@@ -21,10 +21,8 @@
 
 int (*progress)(const char *what, int done, int of);
 
-static const char no_memory[] = "Not enough memory.", cut[] = "The file is damaged.", cannot_write[] = "The file cannot be written. Is the disk full?";
-
-static u32 r32(const u8 *p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
-static u32 r16(const u8 *p) { return (u32)p[0] << 8 | p[1]; }
+const char no_memory[] = "Not enough memory.", file_cut[] = "The file is damaged.";
+static const char cannot_write[] = "The file cannot be written. Is the disk full?";
 
 u8 *file_read(const char *name, int *n) {
   const int f = f_open(name, 0);
@@ -43,9 +41,8 @@ u8 *file_read(const char *name, int *n) {
 
 /* ---- writing: into memory that grows ---- */
 
-struct Out { u8 *p; u32 n, room; int bad; };
 
-static int grow(struct Out *o, u32 more) {
+int grow(struct Out *o, u32 more) {
   u8 *p;
   u32 room;
   if (o->bad) return 0;
@@ -62,14 +59,14 @@ static int grow(struct Out *o, u32 more) {
   o->room = room;
   return 1;
 }
-static void w8(struct Out *o, u32 v) {
+void w8(struct Out *o, u32 v) {
   if (grow(o, 1)) o->p[o->n++] = (u8)v;
 }
-static void w16(struct Out *o, u32 v) {
+void w16(struct Out *o, u32 v) {
   w8(o, v >> 8);
   w8(o, v);
 }
-static void w32(struct Out *o, u32 v) {
+void w32(struct Out *o, u32 v) {
   w16(o, v >> 16);
   w16(o, v);
 }
@@ -78,7 +75,7 @@ static u32 begin(struct Out *o, u32 id) {
   w32(o, 0);
   return o->n;
 }
-static void patch32(struct Out *o, u32 at, u32 v) {
+void patch32(struct Out *o, u32 at, u32 v) {
   if (o->bad) return;
   o->p[at] = (u8)(v >> 24);
   o->p[at + 1] = (u8)(v >> 16);
@@ -382,14 +379,14 @@ static const char *body_read(const struct Chunks *k, struct Image *im, struct Pl
   if (bad && !y) {
     mem_put(im->p);
     im->p = 0;
-    return cut;
+    return file_cut;
   }
   im->masked = masking;
   return 0;
 }
 
 static const char *head_read(const struct Chunks *k, struct Image *im) {
-  if (!k->bmhd) return cut;
+  if (!k->bmhd) return file_cut;
   im->w = (int)r16(k->bmhd);
   im->h = (int)r16(k->bmhd + 2);
   im->depth = k->bmhd[8];
@@ -405,12 +402,13 @@ const char *ilbm_read(const u8 *d, int n, struct Image *im) {
   int pbm;
   im->p = 0;
   im->has_colours = im->has_ranges = 0;
+  im->ground = 0;
   im->c = C;
   if (n < 12 || r32(d) != FORM) return "This is not an IFF picture.";
   if (r32(d + 8) == ANIM && n > 24) { /* the first frame */
     d += 12;
     n -= 12;
-    if (r32(d) != FORM) return cut;
+    if (r32(d) != FORM) return file_cut;
   }
   pbm = r32(d + 8) == PBM_;
   if (r32(d + 8) != ILBM && !pbm) return "This is not an IFF picture.";
@@ -419,7 +417,7 @@ const char *ilbm_read(const u8 *d, int n, struct Image *im) {
   e = head_read(&k, im);
   if (e) return e;
   if (pbm) im->depth = 8;
-  if (!k.body) return cut;
+  if (!k.body) return file_cut;
   return body_read(&k, im, 0, pbm);
 }
 
@@ -583,7 +581,7 @@ static void write_body(struct Out *o, const struct Format *f, const px *p, int w
   if (fewer) ncol = colours, colours_changed();
 }
 
-static const char *out_file(struct Out *o, const char *name) {
+const char *out_file(struct Out *o, const char *name) {
   const char *e = 0;
   int f;
   if (o->bad) e = no_memory;
@@ -815,7 +813,7 @@ static int reader_next(struct Reader *r, const char **e, struct Chunks *k) {
     *e = head_read(k, &r->im);
     if (*e) return 0;
     if (!k->body) {
-      *e = cut;
+      *e = file_cut;
       return 0;
     }
     if (!planes_new(&r->b[0], r->im.w, r->im.h, r->im.depth) || !planes_new(&r->b[1], r->im.w, r->im.h, r->im.depth)) {
@@ -839,7 +837,7 @@ static int reader_next(struct Reader *r, const char **e, struct Chunks *k) {
       mem_put(r->im.p);
       r->im.p = 0;
       if (!k->bmhd) {
-        *e = cut;
+        *e = file_cut;
         return 0;
       }
       *e = body_read(k, &r->im, b, 0);
@@ -854,7 +852,7 @@ static int reader_next(struct Reader *r, const char **e, struct Chunks *k) {
         }
       }
       if (bad) {
-        *e = cut;
+        *e = file_cut;
         return 0;
       }
       if (r->im.has_colours) image_kind(k, &r->im);
@@ -947,7 +945,7 @@ const char *anim_load(const char *name, int append) {
   if (!e && n > 3 && same_frame(nframes - 1, from + 1) && same_frame(nframes - 2, from)) frames_remove(nframes - 2, 2);
   frame_go(append ? from : 0);
   undo_clear();
-  return n ? e : e ? e : cut;
+  return n ? e : e ? e : file_cut;
 }
 
 static void anhd(struct Out *o, int op, int w, int h, u32 time, int delay) {
@@ -1111,7 +1109,7 @@ const char *cels_load(const char *name) {
   reader_end(&r);
   if (!n) {
     mem_put(list);
-    return e ? e : cut;
+    return e ? e : file_cut;
   }
   if (n > 3) {
     int same = 1;

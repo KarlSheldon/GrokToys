@@ -564,6 +564,122 @@ static void files(void) {
   cels_free();
 }
 
+#include "testpics.h"
+static u32 test_crc(const u8 *s, int n) {
+  u32 c = 0xFFFFFFFF;
+  int k;
+  while (n-- > 0)
+    for (c ^= *s++, k = 0; k < 8; ++k) c = c & 1 ? c >> 1 ^ 0xEDB88320u : c >> 1;
+  return ~c;
+}
+static void png_repair(u8 *d, int n) { /* so that damage gets past the checksums */
+  int at = 8;
+  while (n - at >= 12) {
+    const int len = (int)((u32)d[at] << 24 | (u32)d[at + 1] << 16 | (u32)d[at + 2] << 8 | d[at + 3]);
+    u32 c;
+    if (len < 0 || len > n - at - 12) return;
+    c = test_crc(d + at + 4, len + 4);
+    d[at + 8 + len] = (u8)(c >> 24), d[at + 9 + len] = (u8)(c >> 16), d[at + 10 + len] = (u8)(c >> 8), d[at + 11 + len] = (u8)c;
+    at += len + 12;
+  }
+}
+
+static void pictures(void) { /* PNG and JPEG */
+  char name[300];
+  struct Image im;
+  const char *e;
+  int rgb, n, x, y, i, k;
+  {
+    static const char *const names[][3] = {{"sun", ".png", "sun.png"}, {"sun", ".jpg", "sun.jpg"}, {"sun", ".iff", "sun"}, {"sun.JPG", ".png", "sun.png"},
+                                           {"sun.png", ".iff", "sun.iff"}, {"sun.jpeg", ".jpg", "sun.jpeg"}, {"sun.ham8", ".jpg", "sun.jpg"}, {"my.sun", ".png", "my.sun.png"}};
+    for (i = 0; i < COUNT(names); ++i) {
+      strcpy(name, names[i][0]);
+      name_ending(name, names[i][1]);
+      CHECK(!strcmp(name, names[i][2]), "%s with %s became %s", names[i][0], names[i][1], name);
+      CHECK(name_kind(name) == name_kind(names[i][1]), "%s is not %s", name, names[i][1]);
+    }
+  }
+  sprintf(name, "%s/t.pic", dir);
+  for (rgb = 0; rgb < 2; ++rgb)
+    for (n = 2; n <= 256; n *= 2) {
+      struct Brush *b;
+      setup(203, 97, rgb, n);
+      noise();
+      e = picture_save(name, P.base, P.w, P.h, rgb, FILE_PNG, 0, 0);
+      CHECK(!e, "save: %s", e);
+      e = picture_load(name, &im);
+      CHECK(!e && im.w == 203 && im.h == 97 && im.rgb == rgb && !im.masked, "PNG: %s", e ? e : "");
+      if (e) continue;
+      for (x = 0; x < 203 * 97 && picture_px(&im, im.p[x]) == rgb_of(P.base[x]); ++x) {}
+      CHECK(x == 203 * 97, "PNG with %d colours, rgb %d, pixel %d", n, rgb, x);
+      if (!rgb) CHECK(im.has_colours == n && 1 << im.depth == n && !memcmp(im.p, P.base, 203 * 97 * 4), "colour numbers");
+      mem_put(im.p);
+      b = brush_new(33, 21); /* clear pixels stay clear, in PNG half clear ones too */
+      for (x = 0; x < 33 * 21; ++x)
+        if (x % 3) b->p[x] = (rgb ? rnd() & RGB_MASK : rnd() & (u32)(n - 1)) | (rgb && x % 5 == 1 ? 0x40000000 : 0);
+      e = picture_save(name, b->p, 33, 21, rgb, FILE_PNG, 0, 1);
+      CHECK(!e && !(e = picture_load(name, &im)) && im.masked, "PNG brush: %s", e ? e : "");
+      for (x = 0; x < 33 * 21 && !e; ++x)
+        if (im.p[x] >> 24 != b->p[x] >> 24 || (b->p[x] != CLEAR && (im.rgb ? im.p[x] & RGB_MASK : im.c.rgb[im.p[x] & 255]) != rgb_of(b->p[x]))) break;
+      CHECK(x == 33 * 21, "PNG brush pixel %d", x);
+      if (!e) mem_put(im.p);
+      brush_free(b);
+    }
+  for (i = 0; i < 6; ++i) { /* JPEG: smooth pictures come back almost the same */
+    static const int quality[3] = {100, 90, 60};
+    long far = 0;
+    const int w = i & 1 ? 203 : 1, h = i & 1 ? 97 : 5;
+    setup(w, h, 1, 256);
+    for (y = 0; y < h; ++y)
+      for (x = 0; x < w; ++x) P.base[y * w + x] = (u32)x << 16 | (u32)(y * 2) << 8 | (u32)(255 - x);
+    e = picture_save(name, P.base, w, h, 1, FILE_JPEG, quality[i / 2], 0);
+    CHECK(!e && !(e = picture_load(name, &im)) && im.w == w && im.h == h && im.rgb, "JPEG: %s", e ? e : "");
+    if (e) continue;
+    for (x = 0; x < w * h; ++x) far = MAX(far, differ(im.p[x], P.base[x]));
+    CHECK(far < (i < 2 ? 8 : 40), "JPEG, quality %d: %ld", quality[i / 2], far);
+    mem_put(im.p);
+  }
+  for (i = 0; i < 2; ++i) { /* from another program; and made to fit */
+    const u8 *from = i ? test_png : test_jpeg;
+    const int size = i ? (int)sizeof(test_png) : (int)sizeof(test_jpeg);
+    static const struct Room room = {20, 20, 1, 1}, tall = {40, 10, 1, 2};
+    u8 *d = mem_get((u32)size);
+    int w, h;
+    setup(50, 50, 1, 256);
+    CHECK(picture_size(from, size, &w, &h) && w == 40 && h == 29, "size");
+    e = picture_read(from, size, &im, 0);
+    CHECK(!e && im.w == 40 && im.h == 29, "%s", e ? e : "");
+    for (y = k = 0; y < 29 && !e; ++y)
+      for (x = 0; x < 40; ++x) k = MAX(k, differ(im.p[y * 40 + x], (u32)(x * 6) << 16 | (u32)(y * 8) << 8 | (u32)((x + y) * 3)));
+    CHECK(k <= (i ? 0 : 40), "picture %d: %d", i, k);
+    if (!e) mem_put(im.p);
+    e = picture_read(from, size, &im, &room);
+    CHECK(!e && im.w == 20 && im.h == 14, "fits: %d x %d", im.w, im.h);
+    CHECK(differ(im.p[7 * 20 + 10], 0x7E783C + 0x1B) < 30, "its middle: %X", im.p[7 * 20 + 10]);
+    mem_put(im.p);
+    e = picture_read(from, size, &im, &tall);
+    CHECK(!e && im.w == 27 && im.h == 10, "fits with tall pixels: %d x %d", im.w, im.h);
+    mem_put(im.p);
+    for (x = 0; x < 6000; ++x) { /* damaged files */
+      int n2 = x % 7 ? size : (int)(rnd() % (u32)size), q = 1 + (int)(rnd() % 3);
+      memcpy(d, from, (size_t)size);
+      while (q-- > 0) d[rnd() % (u32)MIN(size, x & 1 ? 200 : size)] = x & 2 ? 255 : (u8)rnd();
+      if (i && x % 5) png_repair(d, n2);
+      if (picture_size(d, n2, &w, &h) && (long)w * h > 4000000) continue; /* only slow */
+      e = picture_read(d, n2, &im, x % 3 ? 0 : &room);
+      if (!e) mem_put(im.p);
+    }
+    for (x = 0; x < 60; ++x) { /* little memory */
+      host_limit = host_memory + x * x * 300;
+      e = picture_read(from, size, &im, x & 1 ? &room : 0);
+      if (!e) mem_put(im.p);
+      picture_save(name, P.base, 50, 50, 1, i ? FILE_PNG : FILE_JPEG, 80, 0);
+    }
+    host_limit = 1L << 40;
+    mem_put(d);
+  }
+}
+
 static void moves(void) {
   int i, k;
   u32 blank;
@@ -646,7 +762,7 @@ static u32 clock_ms(void) {
 int main(int argc, char **argv) { /* test DIRECTORY [NAME...] */
   static const struct { const char *name; void (*f)(void); } all[] = {
       {"maths", maths}, {"planar", planar}, {"displays", displays}, {"undo", steps}, {"shapes", shapes}, {"fills", fills},
-      {"modes", modes}, {"brushes", brushes}, {"moves", moves}, {"memory", little_memory}, {"files", files}};
+      {"modes", modes}, {"brushes", brushes}, {"moves", moves}, {"memory", little_memory}, {"files", files}, {"pictures", pictures}};
   int i, k;
   dir = argc > 1 ? argv[1] : ".";
   for (i = 0; i < COUNT(all); ++i) {

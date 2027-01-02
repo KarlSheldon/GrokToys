@@ -56,10 +56,20 @@ The first round of playing works out the frames for the display. From then on th
 | What | Format |
 | --- | --- |
 | Pictures, brushes | IFF ILBM: 1 to 8 planes, EHB, HAM6, HAM8, 24-bit, 32-bit; loads PBM and 10-plane HAM as well |
+| Pictures, brushes | PNG: reads every kind, also interlaced and with transparency; writes palette pictures as such, the rest in 24 bits |
+| Pictures, brushes | JPEG: reads baseline and progressive files in colour, grey and CMYK, and turns photos the right way up; writes with a quality from 1 to 100 |
 | Animations, anim brushes | IFF ANIM with delta compression |
 | Palettes, stencils, macros | IFF, and an own format for macros |
 
-**Picture > Save > As It Is** writes a 24-bit page as a 24-bit file. **HAM8** and **HAM6** write what other Amiga programs can show. A brush can go to the clipboard and come back from it (right Amiga-C and -V).
+**Picture > Save > As It Is** writes a 24-bit page as a 24-bit file. **HAM8** and **HAM6** write what other Amiga programs can show. **PNG** and **JPEG** write what PCs and the web use. *As It Is* does that too when the name ends in `.png`, `.jpg` or `.jpeg`.
+
+**Load** looks into the file, so the name does not matter. Brushes, textures, stencils and palettes can come from PNG and JPEG as well. A brush saved with **Brush > Save > PNG** keeps its clear parts. A brush can go to the clipboard and come back from it (right Amiga-C and -V).
+
+When a PNG or JPEG is larger than the screen, NyxPaint asks. **Fit It** makes it as large as the screen allows, in its proportions, with every new pixel the average of what it covers. **Full Size** keeps all pixels in a larger page. A photo of 3264x2448 takes about 15 seconds at Turbo speed and under a minute at Normal; Esc stops it.
+
+PNG and JPEG files have square pixels. A page from a screen with other pixels, such as 640x256, looks wide and low on a PC. Use 640x512, 1280x1024 or a 320x256 format for pictures that go there.
+
+The volume `PC:` is a folder of the PC: `shared`, next to the emulator. Put pictures there, and choose **Disks** in the file requester, then `PC:`. A full name such as `PC:sun.png` in the *File* field works too.
 
 ## Memory and processor
 
@@ -85,6 +95,6 @@ Printing, ARexx, the pressure of graphics tablets, and a separate player program
 
 ## For developers
 
-The source is in `guest/paint`; the head of `paint.h` says what is in which file. `guest/build.sh` builds the program and its icon into `src/host/nyx_paint.inc`, and `patch_workbench_disk_for_aaa` adds both to the Workbench disk once, with `S/AAA-NyxPaint` as the record. When a new version is released, add the size and FNV-1a hash of the old one to `replace_known` in `src/host/aaa_disk_patch.cpp`, and call it for `NyxPaint` in `update_files`.
+The source is in `guest/paint`; the head of `paint.h` says what is in which file. `guest/build.sh` builds the program and its icon into `src/host/nyx_paint.inc`, and `patch_workbench_disk_for_aaa` adds both to the Workbench disk once, with `S/AAA-NyxPaint` as the record. When a new version is released, add the size and FNV-1a hash of the old one to `kEarlier` in `src/host/aaa_disk_patch.cpp`, so that disks with it get the new one.
 
 Everything except `sys_amiga.c` and `start.S` also builds on a PC. `guest/paint/run.sh DIRECTORY` runs the tests of the engine with the address sanitizer, and `uitest.c` drives the whole program with random input.
