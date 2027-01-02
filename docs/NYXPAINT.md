@@ -115,7 +115,7 @@ NyxPaint has an ARexx port, `NYXPAINT.1`, with a command for nearly everything i
 
 **Load** looks into the file, so the name does not matter. Brushes, textures, stencils and palettes can come from PNG and JPEG as well. A brush saved with **Brush > Save > PNG** keeps its clear parts. A brush can go to the clipboard and come back from it (right Amiga-C and -V).
 
-When a PNG or JPEG is larger than the screen, NyxPaint asks. **Fit It** makes it as large as the screen allows, in its proportions, with every new pixel the average of what it covers. **Full Size** keeps all pixels in a larger page. A photo of 3264x2448 takes about 15 seconds at Turbo speed and under a minute at Normal; Esc stops it.
+When a PNG or JPEG is larger than the screen, NyxPaint asks. **Fit It** makes it as large as the screen allows, in its proportions, with every new pixel the average of what it covers. **Full Size** keeps all pixels in a larger page. A photo of 3264x2448 takes about 3 seconds with the JIT, 15 at Turbo and under a minute at Normal; Esc stops it.
 
 PNG and JPEG files have square pixels. A page from a screen with other pixels, such as 640x256, looks wide and low on a PC. Use 640x512, 1280x1024 or a 320x256 format for pictures that go there.
 
@@ -129,7 +129,7 @@ The page, frames and undo are kept in Fast RAM. With a 68060-64 they go above 4 
 
 The 68060-64 also turns pixels into bitplanes and back, 32 at a time in four 64-bit registers, and copies large blocks. On any other processor from the 68020 up the program uses table-driven code that gives the same result. It does not need an FPU.
 
-At normal speed of the emulator a full redraw takes the times below. Painting is immediate in all formats, because only what has changed is sent to the display. With **CPU > Turbo** in the emulator's menu it is about three times as fast; the setting works at once, without a restart.
+At normal speed of the emulator a full redraw takes the times below. Painting is immediate in all formats, because only what has changed is sent to the display. With **CPU > 68060 at 66 MHz (JIT)**, the standard, it is much faster; the setting works at once, without a restart.
 
 | Screen | Full redraw |
 | --- | --- |

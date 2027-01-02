@@ -1,4 +1,5 @@
 #include "a500/machine.hpp"
+#include "a500/m68k_jit.hpp"
 #include "a500/pc286.hpp"
 
 #include "a500/aaa_disk_patch.hpp"
@@ -11,6 +12,7 @@
 #include "a500/video_out.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -1362,7 +1364,7 @@ Machine::Machine(Config cfg)
   }
   if (!cfg_.a600) cfg_.a600_accel = 0;
   if (!cfg_.a1200) cfg_.a1200_accel = 0;
-  if (cfg_.cpu_mhz != 14 && cfg_.cpu_mhz != 28) cfg_.cpu_mhz = 7;
+  if (cfg_.cpu_mhz != 14 && cfg_.cpu_mhz != 28 && !jit_speed()) cfg_.cpu_mhz = 7;
   auto valid_ram_mb = [](int mb) {
     return mb == 0 || mb == 1 || mb == 2 || mb == 4 || mb == 8 || mb == 16 || mb == 32 || mb == 64 || mb == 128;
   };
@@ -3689,7 +3691,7 @@ void Machine::superio_write8(uint32_t addr, uint8_t value) {
 }
 
 void Machine::advance_color_clocks(int ccks) {
-  if (ccks > 0) disp_dirty_ = true;
+  if (ccks > 0) disp_dirty_ = true, cck_total_ += static_cast<uint64_t>(ccks);
   int e = 0;
   for (int i = 0; i < ccks; ++i) {
     chipset_.color_clock();
@@ -3713,7 +3715,7 @@ void Machine::advance_color_clocks(int ccks) {
 }
 
 void Machine::apply_agnus_contention(bool lock_chip_clock) {
-  if (lock_chip_clock) chip_bus_ = true;
+  if (lock_chip_clock) chip_bus_ = true, ++chip_accesses_;
   if (!in_cpu_step_) return;
   int guard = 0;
   while (guard++ < 8) {
@@ -3773,7 +3775,7 @@ void Machine::apply_ramsey_bus_timing() {
 }
 
 void Machine::apply_cia_sync() {
-  chip_bus_ = true;
+  chip_bus_ = true, ++chip_accesses_;
   if (!in_cpu_step_) return;
   // 8520 CIA peripheral accesses synchronize the CPU to the 709.379 kHz E-clock (1 E = 5 colour clocks).
   int wait_ccks = (5 - e_cck_) % 5 + 2;
@@ -5880,7 +5882,7 @@ std::string Machine::cpu_label() const {
       case CpuModel::M68080:   cpu_name = "68080 (Viper)"; break;
     }
     if (cfg_.cpu_mhz >= 28) {
-      s = std::string(cpu_name) + " @ 28 MHz (Turbo)";
+      s = std::string(cpu_name) + (jit_speed() && cpu_030() ? " (JIT)" : " @ 28 MHz (Turbo)");
     } else if (cfg_.cpu_mhz >= 14) {
       s = std::string(cpu_name) + " @ 14 MHz (Fast x2)";
     } else {
@@ -5913,7 +5915,8 @@ std::string Machine::cpu_label() const {
     }
   }
   if (custom_speed_tag) {
-    if (cfg_.cpu_mhz >= 28) s += " [Turbo]";
+    if (jit_speed() && cpu_030()) s += cfg_.cpu_mhz == Config::kJitMax ? " [JIT, fastest]" : " [JIT, 110 MIPS]";
+    else if (cfg_.cpu_mhz >= 28) s += " [Turbo]";
     else if (cfg_.cpu_mhz >= 14) s += " [Fast x2]";
   }
   if (cfg_.ntsc) s += " [NTSC]";
@@ -6167,7 +6170,8 @@ void Machine::eject_catweasel_disk(int unit) {
 
 void Machine::update_cpu_speed() {
   if (cfg_.cpu_mhz >= 28) {
-    cfg_.cpu_mhz = 28;
+    if (!jit_speed()) cfg_.cpu_mhz = 28;
+    if (cfg_.cpu_mhz != Config::kJitMax) jit_mips_ = 110;
     fast_div_ = std::max(base_fast_div_ * 4, 16);
   } else if (cfg_.cpu_mhz >= 14) {
     cfg_.cpu_mhz = 14;
@@ -6180,7 +6184,7 @@ void Machine::update_cpu_speed() {
 }
 
 void Machine::set_cpu_mhz(int mhz) {
-  cfg_.cpu_mhz = (mhz >= 28) ? 28 : (mhz >= 14 ? 14 : 7);
+  cfg_.cpu_mhz = (mhz == Config::kJit66 || mhz == Config::kJitMax) ? mhz : (mhz >= 28) ? 28 : (mhz >= 14 ? 14 : 7);
   update_cpu_speed();
   if (cfg_.cpu_mhz >= 28) {
     for (int i = 0; i < 4; ++i) {
@@ -6653,6 +6657,9 @@ void Machine::run_cycles(uint64_t cycles) {
   } forget{models_known_};
   cpu_.refresh_cpu_cache();
   chipset_.hidden = cfg_.aaa && aaa_.display_active();
+  if (jit_speed() && !check_bps && !ppc_.enabled() && cpu_030() && cpu_.jit() != nullptr) {
+    return run_jit(static_cast<int>((cycles + 1) / 2));
+  }
   while (cpu_.cycles - start < cycles && !cpu_.halted) {
     if (check_bps) {
       const uint32_t cur_pc = cpu_.pc & ~1u;
@@ -6726,6 +6733,135 @@ void Machine::run_cycles(uint64_t cycles) {
   }
 }
 
+// RAM that only the CPU and DMA look at, and ROM. Everything with a register, or whose owner wants
+// to know of a write, is missing here, and the interpreter reaches it with read16 and so on.
+uint8_t* Machine::plain_page(uint32_t addr, bool write) {
+  constexpr uint32_t kSize = 4096;
+  if (cfg_.walker || cpu_24bit_bus()) return nullptr;
+  if (uint8_t* p = motherboard_ram(addr, kSize)) return p;
+  if (addr >= 0x01000000u) {
+    if (addr >= 0xFF000000u) return nullptr;
+    if (addr >= 0x08000000u && addr - 0x08000000u + uint64_t{kSize} <= local_.size()) return &local_[addr - 0x08000000u];
+    if (uint8_t* p = high_chip_ptr(addr, kSize)) return p;
+    return z3_ptr(addr, kSize);
+  }
+  if (addr < 0x200000u) {
+    if (!write && overlay_on()) return nullptr;
+    return chip_.size() >= (1u << 20) && addr + kSize <= chip_.size() ? &chip_[addr] : nullptr;
+  }
+  if (addr >= 0xF80000u && !write && !cfg_.a1000 && !cvppc_.enabled()) {
+    const uint32_t at = (addr - 0xF80000u) & (kick_.size() == 256 * 1024 ? 0x3FFFFu : 0x7FFFFu);
+    return at + kSize <= kick_.size() ? &kick_[at] : nullptr;
+  }
+  return nullptr;
+}
+
+uint64_t Machine::memory_map() const {
+  uint64_t h = (overlay_on() ? 1u : 0u) | (high_chip_managed_ ? 2u : 0u) | uint64_t{z3_pieces_} << 2;
+  const auto mix = [&h](uint64_t v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull, h ^= h >> 31; };
+  mix(ram_exp_.base_addr());
+  mix(static_cast<uint64_t>(cpu_model_now_) << 8 | (fpu_present() ? 1u : 0u));
+  const auto block = [&mix](const auto& v) { mix(reinterpret_cast<uintptr_t>(v.data())), mix(v.size()); };
+  block(chip_), block(local_), block(a3000_ram_), block(z3_ram_), block(kick_);
+  return h;
+}
+
+// The main loop with translated code. It runs for a few colour clocks at a time, 4 microseconds,
+// and the chips follow; an access to them ends that at once, and happens when everything before it
+// has taken its time. One colour clock is so many instructions as the speed says.
+void Machine::run_jit(int ccks) {
+  constexpr int kSlice = 16, kUnit = 64;  // units of time in an instruction
+  M68kJit& jit = *cpu_.jit();
+  const double ccks_a_second = cfg_.ntsc ? 3579545.0 : 3546895.0;
+  const int clock = std::max(kUnit, static_cast<int>(jit_mips_ * 1e6 / ccks_a_second * kUnit));
+  const int slow = clock / std::max(fast_div_, 1);  // for a cycle when the interpreter does it all
+  const bool timed = cfg_.cpu_mhz == Config::kJitMax;
+  const uint64_t until = cck_total_ + static_cast<uint64_t>(ccks);
+  const auto pass = [&] {
+    const int n = jit_units_ / clock;
+    jit_units_ -= n * clock;
+    if (n > 0) advance_color_clocks(n);
+    return n > 0;
+  };
+  while (cck_total_ < until && !cpu_.halted) {
+    const int left = static_cast<int>(std::min<uint64_t>(until - cck_total_, kSlice));
+    const int level = interrupt_level();
+    if (cpu_.stopped && level == 0) {
+      cpu_.wait_stopped(1);
+      advance_color_clocks(std::min(left, 2));
+      continue;
+    }
+    bool stepped_alone = true;
+    if (level <= ((cpu_.sr >> 8) & 7) && level != 7 && cpu_.jit_possible()) {
+      const uint64_t map = memory_map();
+      if (map != jit_map_) jit_map_ = map, jit.forget_map();
+      const uint64_t cycles = cpu_.cycles;
+      const int n = std::max(1, (left * clock - jit_units_) / kUnit);
+      const auto t0 = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+      const int done = jit.run(n);
+      if (timed) jit_seconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      cpu_.cycles = cycles + static_cast<uint64_t>(done) * 4;
+      jit_done_ += static_cast<uint64_t>(done);
+      if (const uint32_t a4 = cpu_.a[4]; a4 != jit_a4_) {  // as in read16
+        jit_a4_ = a4;
+        if (a4 != showconfig_patched_addr_ && a4 >= 0x400u && (a4 & 1) == 0) maybe_populate_showconfig_table(a4);
+      }
+      jit_units_ += done * kUnit;
+      if (done > 0) {
+        jit_slow_steps_ = 0;
+        pass();
+        if (!jit.wants_step()) continue;
+      }
+      stepped_alone = false;
+      if (interrupt_level() > level) continue;
+    }
+    // One instruction by the interpreter.
+    const uint64_t before = cpu_.cycles;
+    const bool was_halted = cpu_.halted;
+    already_clocked_ = 0;
+    chip_bus_ = false;
+    chip_accesses_ = 0;
+    in_cpu_step_ = true;
+    cpu_.step_same_model();
+    in_cpu_step_ = false;
+    if (cpu_.halted && !was_halted && faults_logged_ < 8) {
+      note(cpu_.dump_state());
+      ++faults_logged_;
+    }
+    int used = std::max(0, static_cast<int>(cpu_.cycles - before) - already_clocked_);
+    if (chip_bus_) {  // two colour clocks for each access, as on a real chip bus
+      const int n = std::max(1, chip_accesses_);
+      used = std::max(0, used - n * 4);
+      jit_units_ += n * 2 * clock;
+    }
+    chip_bus_ = false;
+    // Between translated code, an instruction takes as long as one there. But when the interpreter
+    // has to do everything, it is a processor of the speed that it can reach.
+    if (stepped_alone || ++jit_slow_steps_ > 64) jit_units_ += used * slow;
+    else jit_units_ += used * (kUnit / 4);
+    if (!pass()) {
+      chipset_.cia_a_irq = cia_a_.irq_line();
+      chipset_.cia_b_irq = cia_b_.irq_line();
+      chipset_.gvp_irq = gvp_.irq() || gayle_irq() || a2090_.irq() || net_.irq() || ppc_.irq_to_68k();
+    }
+  }
+}
+
+// As fast as the PC allows: what the frame has left after the chips, with room for everything else.
+void Machine::settle_jit_speed(double seconds) {
+  const double frame = 1.0 / (cfg_.ntsc ? 59.94 : 50.0);
+  // Only a frame with work says how fast it can be.
+  if (static_cast<double>(jit_done_) > jit_mips_ * 1e6 * frame / 2 && jit_seconds_ > 1e-5) {
+    const double chips = std::max(0.0, seconds - jit_seconds_);
+    const double rate = static_cast<double>(jit_done_) / jit_seconds_;
+    const double share = std::clamp((0.7 * frame - chips) / frame, 0.05, 0.7);
+    const double mips = std::clamp(rate * share / 1e6, 50.0, 20000.0);
+    jit_mips_ += (mips - jit_mips_) * (mips < jit_mips_ ? 0.5 : 0.25);
+  }
+  jit_done_ = 0;
+  jit_seconds_ = 0;
+}
+
 void Machine::audio_to_stereo() {
   audio_stereo_.resize(audio_.size() * 2);
   for (size_t i = 0; i < audio_.size(); ++i) audio_stereo_[i * 2] = audio_stereo_[i * 2 + 1] = audio_[i];
@@ -6756,6 +6892,7 @@ void Machine::run_frame() {
   int last_frame = chipset_.frame;
   int target_frame = last_frame + 1;
   int max_iters = 4096;
+  const auto frame_start = std::chrono::steady_clock::now();
   while (chipset_.frame < target_frame && max_iters-- > 0) {
     int rem_ccks = chipset_.remaining_frame_ccks();
     if (cpu_.halted) {
@@ -6768,6 +6905,9 @@ void Machine::run_frame() {
       target_frame = chipset_.frame + 1;
     }
     last_frame = chipset_.frame;
+  }
+  if (cfg_.cpu_mhz == Config::kJitMax) {
+    settle_jit_speed(std::chrono::duration<double>(std::chrono::steady_clock::now() - frame_start).count());
   }
   if (showing_rpi_direct()) {
     rpi_direct_.tick_frame();

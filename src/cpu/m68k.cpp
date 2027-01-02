@@ -1,4 +1,5 @@
 #include "a500/m68k.hpp"
+#include "a500/m68k_jit.hpp"
 
 #include <bit>
 #include <cmath>
@@ -59,6 +60,30 @@ inline int clz32(uint32_t x) {
 }  // namespace
 
 M68k::M68k(Bus& bus) : bus_(bus) {}
+M68k::~M68k() = default;
+
+M68kJit* M68k::jit() {
+  if (!jit_tried_) {
+    jit_tried_ = true;
+    auto j = std::make_unique<M68kJit>(*this, bus_);
+    if (j->ready()) jit_ = std::move(j);
+    jit_watches_ = jit_ != nullptr;
+  }
+  return jit_.get();
+}
+
+void M68k::plain_only(uint32_t addr, uint32_t size, bool write) {
+  if (!jit_->plain(addr, size, write)) throw M68kJit::Retry();
+}
+void M68k::report_write(uint32_t addr, uint32_t size) {
+  if (helping_) {
+    plain_only(addr, size, true);
+    uint32_t old = 0;
+    for (uint32_t i = 0; i < size; ++i) old = old << 8 | bus_.read8(addr + i);
+    helped_writes_.push_back({addr, size, old});
+  }
+  jit_->wrote(addr, size);
+}
 
 void M68k::reset() {
   sr = 0x2700;
@@ -120,6 +145,7 @@ void M68k::reset() {
   usp = 0;
   pc = read32(4);
   cycles = 0;
+  if (jit_) jit_->forget_map();
 }
 
 bool M68k::mmu_active() const {
@@ -191,6 +217,7 @@ uint8_t M68k::read8(uint32_t addr) {
   if (cached_mmu_active_) addr = mmu_translate(addr, false, false);
   if (cached_24bit_bus_) addr &= 0x00FFFFFFu;
   cycles += 4;
+  if (helping_) plain_only(addr, 1, false);
   return bus_.read8(addr);
 }
 
@@ -210,6 +237,7 @@ uint16_t M68k::read16(uint32_t addr) {
       a0 &= 0x00FFFFFFu;
       a1 &= 0x00FFFFFFu;
     }
+    if (helping_) plain_only(a0, 2, false);
     uint16_t hi = bus_.read8(a0);
     uint16_t lo = bus_.read8(a1);
     return static_cast<uint16_t>((hi << 8) | lo);
@@ -217,6 +245,7 @@ uint16_t M68k::read16(uint32_t addr) {
   if (cached_mmu_active_) addr = mmu_translate(addr, false, false);
   if (cached_24bit_bus_) addr &= 0x00FFFFFFu;
   cycles += 4;
+  if (helping_) plain_only(addr, 2, false);
   return bus_.read16(addr);
 }
 
@@ -227,6 +256,7 @@ uint32_t M68k::read32(uint32_t addr) {
     // and Zorro III 32-bit Fast RAM / I/O $10000000+) completes in a single 4-clock bus cycle.
     // 16-bit memory (Chip RAM, Slow RAM, and Zorro II Fast RAM < $01000000) falls through to two 16-bit transfers.
     cycles += 4;
+    if (helping_) plain_only(addr, 4, false);
     uint32_t hi = bus_.read16(addr);
     uint32_t lo = bus_.read16(addr + 2);
     return (hi << 16) | lo;
@@ -240,6 +270,7 @@ void M68k::write8(uint32_t addr, uint8_t v) {
   if (cached_mmu_active_) addr = mmu_translate(addr, true, false);
   if (cached_24bit_bus_) addr &= 0x00FFFFFFu;
   cycles += 4;
+  if (jit_watches_) report_write(addr, 1);
   bus_.write8(addr, v);
 }
 
@@ -259,6 +290,7 @@ void M68k::write16(uint32_t addr, uint16_t v) {
       a0 &= 0x00FFFFFFu;
       a1 &= 0x00FFFFFFu;
     }
+    if (jit_watches_) report_write(a0, 1), report_write(a1, 1);
     bus_.write8(a0, static_cast<uint8_t>(v >> 8));
     bus_.write8(a1, static_cast<uint8_t>(v));
     return;
@@ -266,6 +298,7 @@ void M68k::write16(uint32_t addr, uint16_t v) {
   if (cached_mmu_active_) addr = mmu_translate(addr, true, false);
   if (cached_24bit_bus_) addr &= 0x00FFFFFFu;
   cycles += 4;
+  if (jit_watches_) report_write(addr, 2);
   bus_.write16(addr, v);
 }
 
@@ -274,6 +307,7 @@ void M68k::write32(uint32_t addr, uint32_t v) {
       !cached_mmu_active_) {
     // 32-bit bus transfer on CPU Fast RAM ($07000000..$0FFFFFFF) & Zorro III Fast RAM ($10000000+)
     cycles += 4;
+    if (jit_watches_) report_write(addr, 4);
     bus_.write16(addr, static_cast<uint16_t>(v >> 16));
     bus_.write16(addr + 2, static_cast<uint16_t>(v));
     return;
@@ -1058,7 +1092,7 @@ void M68k::exec_mul_long(uint16_t op) {
       d[dh] = static_cast<uint32_t>(prod >> 32);
       d[dl] = static_cast<uint32_t>(prod);
       if (prod == 0) sr |= SR_Z;
-      if (d[dh] & 0x80000000u) sr |= SR_N;
+      if (prod >> 63) sr |= SR_N;  // also when both halves go to one register
     } else {
       d[dl] = static_cast<uint32_t>(prod);
       if ((prod >> 32) != 0) sr |= SR_V;
@@ -2580,6 +2614,34 @@ void M68k::step_same_model() {
   service_interrupt();
 }
 
+bool M68k::help_jit() {
+  op_pc_ = pc;
+  last_pc = pc;
+  step_a7_ = a[7];
+  rex_prefix_ = 0;
+  reuse_ea_ = false;
+  helping_ = true;
+  helped_writes_.clear();
+  bool done = true;
+  try {
+    const uint16_t op = fetch();
+    ir_ = last_op = op;
+    if ((op & 0xFFFEu) == 0x4E7Cu && ext64_present()) exec_64();
+    else exec(op);
+  } catch (const BusFault&) {  // an exception, whose handler comes next
+  } catch (const M68kJit::Retry&) {
+    done = false;
+    for (size_t i = helped_writes_.size(); i-- > 0;) {  // as if it had not begun
+      const HelpedWrite& w = helped_writes_[i];
+      for (uint32_t k = 0; k < w.size; ++k) bus_.write8(w.addr + k, static_cast<uint8_t>(w.old >> ((w.size - 1 - k) * 8)));
+    }
+    handling_fault_ = false;
+    mmu_fc_override_ = -1;
+  }
+  helping_ = false;
+  return done;
+}
+
 static inline int size_from_opmode(int opmode_low2) {
   return opmode_low2 == 0 ? 1 : (opmode_low2 == 1 ? 2 : 4);
 }
@@ -3056,6 +3118,7 @@ void M68k::exec(uint16_t op) {
               cacr = val & (is_040p ? 0xA0808000u
                            : (bus_.cpu_model() == Bus::CpuModel::M68020 ||
                               bus_.cpu_model() == Bus::CpuModel::M68EC020 ? 0x0003u : 0x3313u));
+              if (jit_) jit_->code_may_have_changed();
               break;
             case 0x003: if (is_040p && has_paged_mmu) { mmu_tc = val; mmu_flush_atc(); } else illegal(op_pc_); break;
             case 0x004: if (is_040p) { mmu_itt0 = val; mmu_tt0 = val; mmu_flush_atc(); } else illegal(op_pc_); break;
@@ -3071,7 +3134,7 @@ void M68k::exec(uint16_t op) {
             case 0x805: if (is_040p && has_paged_mmu) mmu_mmusr = static_cast<uint16_t>(val); else illegal(op_pc_); break;
             case 0x806: if (is_040p && has_paged_mmu) { mmu_crp = (mmu_crp & 0xFFFFFFFF00000000ull) | val; mmu_flush_atc(); } else illegal(op_pc_); break;
             case 0x807: if (is_040p && has_paged_mmu) { mmu_srp = (mmu_srp & 0xFFFFFFFF00000000ull) | val; mmu_flush_atc(); } else illegal(op_pc_); break;
-            case 0x808: if (is_060p) { pcr = (pcr & 0xFFFFFE00u) | (val & 0x000001FFu); } else illegal(op_pc_); break;
+            case 0x808: if (is_060p) { pcr = (pcr & 0xFFFFFE00u) | (val & 0x000001FFu); if (jit_) jit_->forget_all(); } else illegal(op_pc_); break;
             case 0x809: if (!is_080) illegal(op_pc_); break;
             case 0x80A: if (is_080) iepc = val; else illegal(op_pc_); break;
             case 0x80B: if (is_080) depc = val; else illegal(op_pc_); break;
@@ -3462,6 +3525,12 @@ void M68k::exec(uint16_t op) {
         if ((sr & SR_S) == 0) privilege();
         if ((op & 0xFF00u) == 0xF400u) {
           // 68040/68060/68080 CINV / CPUSH cache maintenance
+          if (jit_ && (op & 0x0080u) != 0) {  // the instruction cache
+            const int scope = (op >> 3) & 3;
+            if (scope == 1) jit_->code_may_have_changed(a[op & 7] & ~0xFu, 16);
+            else if (scope == 2) jit_->code_may_have_changed(a[op & 7] & ~0xFFFu, (mmu_tc & 0x4000u) ? 8192 : 4096);
+            else jit_->code_may_have_changed();
+          }
           cycles += 4;
         } else if ((op & 0xFFE0u) == 0xF500u) {
           // 68040/68060/68080 PFLUSH / PFLUSHA / PFLUSHN / PFLUSHAN
@@ -3508,6 +3577,7 @@ void M68k::exec(uint16_t op) {
           dst_addr = ((hi << 16) | lo) & ~0xFu;
           if ((op & 0x0018) == 0x0000) a[r_src] += 16;
         }
+        sync_sp_from_a7();
         for (uint32_t off = 0; off < 16; off += 4) write32(dst_addr + off, read32(src_addr + off));
         cycles += 8;
       } else if (cpid == 4 && op == 0xF800u && cached_cpu_060_plus_) {

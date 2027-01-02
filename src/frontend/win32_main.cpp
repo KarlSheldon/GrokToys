@@ -203,6 +203,8 @@ constexpr int kIdRomKick32_Walker = 1730;
 constexpr int kIdCpu7 = 1807;
 constexpr int kIdCpu14 = 1814;
 constexpr int kIdCpu28 = 1828;
+constexpr int kIdCpuJit66 = 1829;
+constexpr int kIdCpuJitMax = 1830;
 constexpr int kIdPort0 = 1900;
 constexpr int kIdPort1 = 1910;
 constexpr int kIdSideHd = 2000;
@@ -3041,8 +3043,12 @@ void check_ram_menu() {
   CheckMenuItem(g_menu, kIdAmberFlicker, MF_BYCOMMAND | ((g_cfg.a3000 != 0 && g_cfg.amber) ? MF_CHECKED : MF_UNCHECKED));
   CheckMenuItem(g_menu, kIdHdFloppy, MF_BYCOMMAND | (g_cfg.hd_floppy ? MF_CHECKED : MF_UNCHECKED));
   CheckMenuItem(g_menu, kIdA3000Tiga, MF_BYCOMMAND | ((g_cfg.a3000 != 0 && g_cfg.tiga) ? MF_CHECKED : MF_UNCHECKED));
-  CheckMenuRadioItem(g_menu, kIdCpu7, kIdCpu28,
-                     g_cfg.cpu_mhz >= 28 ? kIdCpu28 : (g_cfg.cpu_mhz >= 14 ? kIdCpu14 : kIdCpu7),
+  CheckMenuRadioItem(g_menu, kIdCpu7, kIdCpuJitMax,
+                     g_cfg.cpu_mhz == a500::Config::kJitMax  ? kIdCpuJitMax
+                     : g_cfg.cpu_mhz == a500::Config::kJit66 ? kIdCpuJit66
+                     : g_cfg.cpu_mhz >= 28                   ? kIdCpu28
+                     : g_cfg.cpu_mhz >= 14                   ? kIdCpu14
+                                                             : kIdCpu7,
                      MF_BYCOMMAND);
   CheckMenuRadioItem(g_menu, kIdCpuOvrAuto, kIdCpuOvrLast,
                      kIdCpuOvrAuto + std::clamp(g_cfg.cpu_override, 0, 14), MF_BYCOMMAND);
@@ -7087,10 +7093,14 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_mac) g_mac->set_port_device(second ? 1 : 0, kind);
         CheckMenuRadioItem(g_menu, second ? kIdPort1 : kIdPort0, (second ? kIdPort1 : kIdPort0) + 3,
                            second ? kIdPort1 + kind : kIdPort0 + kind, MF_BYCOMMAND);
-      } else if (id == kIdCpu7 || id == kIdCpu14 || id == kIdCpu28) {
-        g_cfg.cpu_mhz = id == kIdCpu28 ? 28 : id == kIdCpu14 ? 14 : 7;
+      } else if (id == kIdCpu7 || id == kIdCpu14 || (id >= kIdCpu28 && id <= kIdCpuJitMax)) {
+        g_cfg.cpu_mhz = id == kIdCpuJitMax  ? a500::Config::kJitMax
+                        : id == kIdCpuJit66 ? a500::Config::kJit66
+                        : id == kIdCpu28    ? 28
+                        : id == kIdCpu14    ? 14
+                                            : 7;
         if (g_mac) g_mac->set_cpu_mhz(g_cfg.cpu_mhz);
-        CheckMenuRadioItem(g_menu, kIdCpu7, kIdCpu28, id, MF_BYCOMMAND);
+        CheckMenuRadioItem(g_menu, kIdCpu7, kIdCpuJitMax, id, MF_BYCOMMAND);
         save_roms();
         update_window_title();
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -8610,9 +8620,11 @@ HMENU make_short_menu() {
   HMENU cpu = menu(L"CPU");
   add_cpu_choices(cpu);
   add(cpu, 0, nullptr);
-  add(cpu, kIdCpu7, L"Normal speed");
-  add(cpu, kIdCpu14, L"Fast");
-  add(cpu, kIdCpu28, L"Turbo");
+  add(cpu, kIdCpuJitMax, L"As fast as this PC can (JIT)");
+  add(cpu, kIdCpuJit66, L"68060 at 66 MHz, 110 MIPS (JIT)");
+  add(cpu, kIdCpu28, L"Turbo, without JIT");
+  add(cpu, kIdCpu14, L"Fast, without JIT");
+  add(cpu, kIdCpu7, L"Normal, without JIT");
 
   HMENU monitor = menu(L"Monitor");
   for (int i = 0; i < kViewResCount; ++i) {
@@ -9372,7 +9384,9 @@ HMENU make_menu() {
   HMENU cpu = CreateMenu();
   AppendMenuW(cpu, MF_STRING | MF_CHECKED, kIdCpu7, L"Normal (1x Standard Speed)");
   AppendMenuW(cpu, MF_STRING, kIdCpu14, L"Fast (x2 CPU & System Speed)");
-  AppendMenuW(cpu, MF_STRING, kIdCpu28, L"Turbo (Maximum Speed)");
+  AppendMenuW(cpu, MF_STRING, kIdCpu28, L"Turbo (x4, without JIT)");
+  AppendMenuW(cpu, MF_STRING, kIdCpuJit66, L"JIT, 110 MIPS (68020 and above)");
+  AppendMenuW(cpu, MF_STRING, kIdCpuJitMax, L"JIT, as fast as this PC can (68020 and above)");
   AppendMenuW(cpu, MF_SEPARATOR, 0, nullptr);
   HMENU cpu_ovr = CreateMenu();
   AppendMenuW(cpu_ovr, MF_STRING | MF_CHECKED, kIdCpuOvrAuto + 0, L"Auto (Use Machine / Expansion Default)");
@@ -9706,6 +9720,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   g_cfg.a4000 = 2;
   g_cfg.aaa = true;
   g_cfg.cpu64 = true;
+  g_cfg.cpu_mhz = a500::Config::kJit66;
   g_cfg.cpu_override = 13;
   g_cfg.a4000_ram_mb = 16;
   g_cfg.aaa_chip_mb = 16;

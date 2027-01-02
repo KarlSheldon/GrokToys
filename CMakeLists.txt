@@ -16,6 +16,7 @@ endif()
 add_library(a500core
   src/cpu/m68k.cpp
   src/cpu/m68k_ext64.cpp
+  src/cpu/m68k_jit.cpp
   src/cpu/m68k_mmu64.cpp
   src/hw/cia.cpp
   src/hw/chipset.cpp
@@ -67,6 +68,9 @@ if(NOT MSVC)
   target_link_libraries(ext64_tests PRIVATE a500core)
   add_test(NAME ext64 COMMAND ext64_tests)
 endif()
+add_executable(jit_tests tests/test_m68k_jit.cpp)
+target_link_libraries(jit_tests PRIVATE a500core)
+add_test(NAME jit COMMAND jit_tests)
 add_executable(disk_tests tests/test_disk.cpp)
 target_link_libraries(disk_tests PRIVATE a500core)
 add_test(NAME disk COMMAND disk_tests)

@@ -85,14 +85,22 @@ The A4000 has a CD-ROM drive as SCSI unit 2 on the A4091. Use *SCSI CD-ROM > Ins
 
 ## Choosing the processor
 
-The *CPU* menu has five processors, all with MMU and FPU. A change restarts the Amiga. Below them are three speeds: Normal, Fast (twice) and Turbo (as fast as it goes). They take effect at once.
+The *CPU* menu has five processors, all with MMU and FPU. A change restarts the Amiga. Below them are five speeds, which take effect at once:
+
+- *As fast as this PC can (JIT)*: over 1000 MIPS on a current PC
+- *68060 at 66 MHz, 110 MIPS (JIT)*, the standard
+- *Turbo*, *Fast* and *Normal, without JIT*: 23, 11 and 6 MIPS, with every instruction interpreted
+
+The JIT translates the Amiga's program into code of the PC and needs less of the PC than the interpreter does at Normal. [docs/M68K-JIT.md](docs/M68K-JIT.md) has the measurements and how it works. While a program uses the MMU, the interpreter takes over by itself.
+
+The processors:
 
 - 68030 with a 68881 or a 68882
 - 68040
 - 68060
 - 68060-64, the standard: a 68060 with 64-bit registers, instructions and addresses, and an MMU for them. See [docs/M68060-64.md](docs/M68060-64.md).
 
-Only the 68060-64 reaches all 4 GB of Fast RAM; the others have the 1.75 GB that AmigaOS can use. The speed of the emulation is the same for all.
+Only the 68060-64 reaches all 4 GB of Fast RAM; the others have the 1.75 GB that AmigaOS can use. The speed is the same for all.
 
 Kickstart 3.1 is older than the 68060 and takes it for a 68040. The patched Kickstart sets the flag for the 68060, and Workbench's `CPU` command is patched to name it.
 

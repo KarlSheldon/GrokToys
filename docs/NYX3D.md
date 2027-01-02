@@ -140,7 +140,7 @@ Use the shared folder `PC:` to exchange files with the PC.
 
 ## Speed
 
-On the 68060-64 four 16-bit numbers in one register find which outlines a pixel is in, and blur for the glow. The rest of the ray tracer is floating point. The demo in 320x256 takes about 100 seconds at Turbo speed, and the coarse picture comes after about 5. For a quick look choose *solid, quick* in `F2`.
+On the 68060-64 four 16-bit numbers in one register find which outlines a pixel is in, and blur for the glow. The rest of the ray tracer is floating point. The demo in 320x256 takes about 20 seconds with the JIT at 110 MIPS, less at the highest speed, and two minutes at Turbo. The coarse picture comes first. For a quick look choose *solid, quick* in `F2`.
 
 On a 68030, 68040 or plain 68060 the same program works with ordinary instructions.
 
