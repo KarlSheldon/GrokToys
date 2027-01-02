@@ -5915,7 +5915,7 @@ std::string Machine::cpu_label() const {
     }
   }
   if (custom_speed_tag) {
-    if (jit_speed() && cpu_030()) s += cfg_.cpu_mhz == Config::kJitMax ? " [JIT, fastest]" : " [JIT, 110 MIPS]";
+    if (jit_speed() && cpu_030()) s += cfg_.cpu_mhz == Config::kJitMax ? " [JIT max]" : " [JIT]";
     else if (cfg_.cpu_mhz >= 28) s += " [Turbo]";
     else if (cfg_.cpu_mhz >= 14) s += " [Fast x2]";
   }
