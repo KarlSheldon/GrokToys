@@ -144,6 +144,9 @@ static void test_disk_patch() {
     const auto demo = v.read(v.find("AAABoing")), icon = v.read(v.find("AAABoing.info"));
     expect(demo == a500::aaa_boing_demo() && be32(demo, 0) == 0x3F3u, "the Boing demo is on the disk");
     expect(icon == a500::aaa_boing_demo_icon() && be32(icon, 0) == 0xE3100001u, "with its icon");
+    const auto paint = v.read(v.find("NyxPaint")), paint_icon = v.read(v.find("NyxPaint.info"));
+    expect(paint == a500::nyx_paint() && be32(paint, 0) == 0x3F3u, "NyxPaint is on the disk");
+    expect(paint_icon == a500::nyx_paint_icon() && be32(paint_icon, 0) == 0xE3100001u, "NyxPaint has an icon");
   }
   {
     // Contents replaced, longer and shorter: the rest of the disk stays, and no block is lost.
@@ -184,7 +187,7 @@ static void test_disk_patch() {
   const auto done = image();
   expect(!a500::patch_workbench_disk_for_aaa(hdf).applied && image() == done, "setup runs only once");
 
-  // A disk that a version without the demo set up gets only the demo.
+  // A disk that a version without the programs set up gets only these.
   a500::create_hdf(hdf, 20, true, true, "WB31");
   {
     a500::FfsVolume v(hdf, 0);
@@ -194,9 +197,14 @@ static void test_disk_patch() {
     v.commit();
   }
   const auto older = a500::patch_workbench_disk_for_aaa(hdf);
-  expect(older.applied && older.added == std::vector<std::string>{"AAABoing", "AAABoing.info"},
-         "a disk that was already set up gets the demo");
-  expect(!a500::patch_workbench_disk_for_aaa(hdf).applied, "the demo is added only once");
+  expect(older.applied && older.added == std::vector<std::string>{"AAABoing", "AAABoing.info", "NyxPaint", "NyxPaint.info"},
+         "a disk that was already set up gets the demo and NyxPaint");
+  {
+    a500::FfsVolume v(hdf, 0);
+    v.replace_file(v.find("NyxPaint"), bytes("mine"), {});
+    v.commit();
+  }
+  expect(!a500::patch_workbench_disk_for_aaa(hdf).applied, "both are added only once");
 
   // An unvalidated volume (bitmap flag clear) must wait, without any write.
   a500::create_hdf(hdf, 20, true, true, "WB31");

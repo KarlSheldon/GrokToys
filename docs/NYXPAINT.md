@@ -1,0 +1,90 @@
+# NyxPaint
+
+NyxPaint is a paint and animation program for the emulated Amiga. It works like the classic Amiga paint programs of the early nineties, with the tools, keys and menus that people know from them, and it can use every display mode of the machine: ECS, AGA and AAA/Nyx. The code, the artwork and the texts are its own.
+
+Start it with a double click on `NyxPaint` in the `WB31` disk window (make the window wider if the icon is out of sight), or from the Shell with `SYS:NyxPaint [picture]`. At the first start it asks for the screen format. **Prefs > Save Settings** keeps the format and the options for the next start.
+
+## Screen formats
+
+**Picture > Screen Format** (right Amiga-R) lists everything that the system offers. The four buttons at the top jump to the group.
+
+| Group | Sizes | Colours |
+| --- | --- | --- |
+| PAL, NTSC | Low, High and Super Hi Res, each also laced | 2 to 256, EHB (64), HAM6 (4096), HAM8 (262,144) |
+| Nyx | 320x256 to 1280x1024 | bitplanes with up to 256, HAM10, 8-bit chunky, 16-bit, 24-bit, PACKLUT |
+| Others | every other monitor driver that is active, such as Multiscan or DblPAL | as that mode allows |
+
+Overscan makes a PAL or NTSC screen as large as it can be. The page can be larger than the screen (**Page Size**); the cursor keys move the view.
+
+- **24-bit page**: the page keeps full colour whatever the screen can show. It is always on for HAM, 16-bit and 24-bit screens. On a screen with a palette it shows the nearest colours with a dither. Without it the page holds colour numbers, as on a classic screen, and palette changes and colour cycling take effect at once.
+- **HAM**: you paint in full colour, and the program works out the HAM picture for each line. In HAM10 that is close to 24-bit.
+- **PACKLUT** stores a 4x4 cell in 6 bytes with two colours, so fine detail gets blocky. It is the smallest format, not the best-looking one.
+
+## Tools
+
+The toolbox is on the right. The left button paints with the foreground colour, the right one with the background colour. A click with the right button on some tools opens their settings. A shape tool with the lower right half draws filled shapes.
+
+| Key | Tool | Key | Tool |
+| --- | --- | --- | --- |
+| `s` | dotted freehand | `r` `R` | rectangle, filled |
+| `d` `D` | freehand, filled | `c` `C` | circle, filled |
+| `v` | line | `e` `E` | ellipse, filled |
+| `q` | curve | `w` `W` | polygon, filled |
+| `f` `F` | fill, fill settings | `t` `T` | text, font |
+| `i` `I` | airbrush, settings | `b` | pick up a brush; again: polygon, freehand, magic wand |
+| `g` `G` | grid on/off, grid from here | `/` | symmetry on/off |
+| `m` | magnifier | `<` `>` | zoom out, in |
+| `u` `U` | undo, redo | `K` | clear |
+| `,` | pick a colour from the picture | `.` | smallest brush |
+| `-` `=` | brush smaller, larger | `[` `]` `{` `}` | next colour: foreground, background |
+| `F1`-`F8` | Matte, Colour, Replace, Smear, Shade, Blend, Cycle, Smooth | `F9` `F10` | menu line, all panels |
+| `p` | colour mixer | Tab | colour cycling |
+| `j` | the other page | `Help` | back to a plain small brush |
+
+Shift keeps a line straight or a shape square. Alt with Shift and the key of a shape draws it filled with an outline. The mode **Mix**, **Half Bright** and **Rub Through** are in the Mode menu.
+
+Also there: gradients along shapes, patterns, perspective with Return on the number pad, anti-aliasing, translucency, stencils, a fixed background, paper textures, a light table, macros that record what you do, and brush changes such as bend, shear, turn, outline and morph.
+
+## Animation
+
+Alt-`=` adds a frame. `1` and `2` go back and forth, `4` plays, `5` plays once, `6` plays there and back, Space stops. While it plays, the cursor keys left and right change the speed. **Anim > Move** flies a brush through the frames in three dimensions, **Camera** does the same with the picture, and **Anim Brush** is a brush with several pictures. A frame can have its own palette and duration.
+
+The first round of playing works out the frames for the display. From then on they come ready from memory and are shown with two buffers, without tearing.
+
+## Files
+
+| What | Format |
+| --- | --- |
+| Pictures, brushes | IFF ILBM: 1 to 8 planes, EHB, HAM6, HAM8, 24-bit, 32-bit; loads PBM and 10-plane HAM as well |
+| Animations, anim brushes | IFF ANIM with delta compression |
+| Palettes, stencils, macros | IFF, and an own format for macros |
+
+**Picture > Save > As It Is** writes a 24-bit page as a 24-bit file. **HAM8** and **HAM6** write what other Amiga programs can show. A brush can go to the clipboard and come back from it (right Amiga-C and -V).
+
+## Memory and processor
+
+The page, frames and undo are kept in Fast RAM. With a 68060-64 they go above 4 GB through `AllocMem64` of `68060.library`, as far as there is any, so an animation and the undo steps can be larger than what a 32-bit program could hold. `?` shows what is free. Only the picture on the display is in Chip RAM, plus a second one during playback.
+
+The 68060-64 also turns pixels into bitplanes and back, 32 at a time in four 64-bit registers, and copies large blocks. On any other processor from the 68020 up the program uses table-driven code that gives the same result. It does not need an FPU.
+
+At the default speed of the emulator a full redraw takes the times below. Painting is immediate in all formats, because only what has changed is sent to the display. The Fast and Turbo settings in the emulator's Speed menu shorten everything.
+
+| Screen | Full redraw |
+| --- | --- |
+| 640x256, 16 colours | 1.2 s |
+| 320x256 HAM6 | 0.9 s |
+| 640x512 HAM8 | 4.0 s |
+| 640x512 HAM10 | 4.5 s |
+| 640x512 16-bit | 2.4 s |
+| 640x512 PACKLUT | 4.2 s |
+| 1280x1024 24-bit | 2.7 s |
+
+## Not included
+
+Printing, ARexx, the pressure of graphics tablets, and a separate player program for animations.
+
+## For developers
+
+The source is in `guest/paint`; the head of `paint.h` says what is in which file. `guest/build.sh` builds the program and its icon into `src/host/nyx_paint.inc`, and `patch_workbench_disk_for_aaa` adds both to the Workbench disk once, with `S/AAA-NyxPaint` as the record. When a new version is released, add the size and FNV-1a hash of the old one to `replace_known` in `src/host/aaa_disk_patch.cpp`, and call it for `NyxPaint` in `update_files`.
+
+Everything except `sys_amiga.c` and `start.S` also builds on a PC. `guest/paint/run.sh DIRECTORY` runs the tests of the engine with the address sanitizer, and `uitest.c` drives the whole program with random input.

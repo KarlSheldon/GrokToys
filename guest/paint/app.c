@@ -2796,6 +2796,13 @@ static void mouse(struct Ev *e) {
   if (!phase && !text_on) hover();
 }
 
+static int plain_mode(void) { /* an ordinary screen that every Amiga can show */
+  int i;
+  for (i = 0; i < nmodes; ++i)
+    if (modes[i].kind == K_PLANAR && modes[i].w == 640 && modes[i].h < 300) return i;
+  return 0;
+}
+
 void app_run(const char *file) {
   struct Prefs pr;
   struct Ev e;
@@ -2819,19 +2826,21 @@ void app_run(const char *file) {
   } else {
     O.aa = 0, O.every = 10, O.total = 10, O.sprays = 2, O.fill = F_SOLID, O.air_radius = 20, O.air_flow = 40, O.air_type = 1;
     O.grad = G_VERT, O.trans = 50, O.gx = O.gy = 16, O.sym_order = 6, O.sym_w = O.sym_h = 64, O.square = 1, O.coords = 1, O.origin_ul = 1;
-    for (i = 0; i < nmodes; ++i) /* an ordinary screen that every Amiga can show */
-      if (modes[i].kind == K_PLANAR && modes[i].w == 640 && modes[i].h < 300) {
-        start = i;
-        break;
-      }
+    start = plain_mode();
   }
   for (i = 0; i < 10; ++i) builtin_sizes[i] = builtins[i].size;
   {
     const struct Mode *m = &modes[start];
-    const int w = have ? pr.w : m->w, h = have ? pr.h : m->h;
+    int w = have ? pr.w : m->w, h = have ? pr.h : m->h;
     int depth = have ? CLAMP(pr.depth, 1, m->depth) : m->kind == K_PLANAR ? MIN(m->depth, 4) : m->depth;
     while (!display_open(m, w, h, depth)) {
-      if (m->kind != K_PLANAR || depth < 3) return;
+      if (m->kind != K_PLANAR) { /* the format from last time does not fit any more */
+        if (!have) return;
+        have = 0;
+        m = &modes[plain_mode()];
+        if (m->kind != K_PLANAR) return;
+        w = m->w, h = m->h, depth = 5;
+      } else if (depth < 3) return;
       quit = 0;
       app_trouble = 0;
       --depth;

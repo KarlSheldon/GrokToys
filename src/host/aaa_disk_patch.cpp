@@ -15,6 +15,7 @@ namespace {
 
 constexpr const char* kMarker = "S/AAA-FirstLaunch";
 constexpr const char* kDemoMarker = "S/AAA-BoingDemo";
+constexpr const char* kPaintMarker = "S/AAA-NyxPaint";
 constexpr const char* kCdMarker = "S/AAA-CDROM";
 
 // Workbench 3.1 has the CD filesystem but no mount file for it. The A4091 has the drive as unit 2.
@@ -148,22 +149,22 @@ void update_files(FfsVolume& vol, AaaDiskReport& report) {
   }
 }
 
-// The demo has its own marker, so disks that an earlier version set up get it too.
-void add_demo(FfsVolume& vol, AaaDiskReport& report) {
+// A program with its icon, once. Each has its own marker, so disks that an earlier version set up get it too.
+void add_program(FfsVolume& vol, AaaDiskReport& report, const char* marker, const std::string& name, const std::string& what,
+                 const std::vector<uint8_t>& program, const std::vector<uint8_t>& icon) {
   if (!vol.bitmap_valid()) return;
-  if (vol.find(kDemoMarker)) return;
+  if (vol.find(marker)) return;
   const auto now = amiga_now();
   std::vector<std::string> added;
-  if (vol.add_file("AAABoing", aaa_boing_demo(), 0, now)) added.push_back("AAABoing");
-  if (vol.add_file("AAABoing.info", aaa_boing_demo_icon(), 0, now)) added.push_back("AAABoing.info");
-  const std::string note =
-      "GrokToys added the demo SYS:AAABoing to this disk.\n"
-      "You can delete the demo. Delete this file to get it again at the next start.\n";
-  vol.add_file(kDemoMarker, {note.begin(), note.end()}, 0, now);
+  if (vol.add_file(name, program, 0, now)) added.push_back(name);
+  if (vol.add_file(name + ".info", icon, 0, now)) added.push_back(name + ".info");
+  const std::string note = "GrokToys added the " + what + " SYS:" + name + " to this disk.\nYou can delete the " + what +
+                           ". Delete this file to get it again at the next start.\n";
+  vol.add_file(marker, {note.begin(), note.end()}, 0, now);
   vol.commit();
   report.added.insert(report.added.end(), added.begin(), added.end());
   report.applied = true;
-  report.message += "; AAABoing demo added";
+  report.message += "; " + name + " " + what + " added";
 }
 
 // The CD-ROM drive as CD0:, once, also on disks that an earlier version set up.
@@ -239,11 +240,17 @@ AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path) {
     }
     try {
       FfsVolume vol(hdf_path, i);
-      add_demo(vol, report);
+      add_program(vol, report, kDemoMarker, "AAABoing", "demo", aaa_boing_demo(), aaa_boing_demo_icon());
       add_cdrom(vol, report);
       update_files(vol, report);
     } catch (const std::exception& e) {
       report.message += std::string("; AAABoing demo not added: ") + e.what();
+    }
+    try {
+      FfsVolume vol(hdf_path, i);
+      add_program(vol, report, kPaintMarker, "NyxPaint", "paint program", nyx_paint(), nyx_paint_icon());
+    } catch (const std::exception& e) {
+      report.message += std::string("; NyxPaint not added: ") + e.what();
     }
     try {
       FfsVolume vol(hdf_path, i);

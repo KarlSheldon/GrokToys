@@ -16,8 +16,8 @@ struct AaaDiskReport {
 // modes: enables the monitor drivers that Workbench ships in Storage/Monitors
 // by copying them to Devs/Monitors, and adds 68060.library and the AAA tools
 // when they are missing. S/AAA-FirstLaunch records that it ran, so drivers the user
-// removes afterwards stay removed. The AAABoing demo is added in the same way, with
-// S/AAA-BoingDemo as its record. At every start it also brings its own files from earlier
+// removes afterwards stay removed. The AAABoing demo and the NyxPaint program are
+// added in the same way, with S/AAA-BoingDemo and S/AAA-NyxPaint as their records. At every start it also brings its own files from earlier
 // versions up to date, and repairs HDToolBox, Format and Info for large disks. Both only
 // touch files that are byte for byte the expected ones.
 AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path);

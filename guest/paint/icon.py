@@ -1,29 +1,49 @@
 #!/usr/bin/env python3
-"""Draw the Workbench icon of the demo: icon.py OUTPUT. Four colours: grey, black, white, blue."""
-import math
+"""Draw the Workbench icon of NyxPaint: icon.py OUTPUT. Four colours: grey, black, white, blue."""
 import struct
 import sys
 
-W, H = 56, 27  # Workbench pixels are about twice as high as wide
+W, H = 60, 30  # Workbench pixels are about twice as high as wide
 
 
-def image(turn):
-    rows = []
+def ellipse(rows, cx, cy, rx, ry, colour, edge=None):
     for y in range(H):
-        row = []
         for x in range(W):
-            nx, ny = (x - 25) / 23.5, (y - 12) / 12.2
-            r = nx * nx + ny * ny
-            if r >= 1:
-                sx, sy = (x - 31) / 23.5, (y - 14.5) / 12.2
-                row.append(1 if sx * sx + sy * sy < 1 and (x + y) % 2 == 0 else 0)
+            d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2
+            if d < 1:
+                inner = ((x - cx) / max(rx - 2, .1)) ** 2 + ((y - cy) / max(ry - 1, .1)) ** 2
+                rows[y][x] = edge if edge is not None and inner >= 1 else colour
+
+
+def brush(rows, tip_x, tip_y):
+    """The bristles at the tip, then the metal, then the handle up to the right."""
+    for y in range(H):
+        for x in range(W):
+            along = ((x - tip_x) * .5 * .8 - (y - tip_y) * .6 * 1.0)  # in lines, along the handle
+            across = ((x - tip_x) * .5 * .6 + (y - tip_y) * .8)
+            if not 0 <= along < 23:
                 continue
-            u, v = nx * .96 + ny * .28, ny * .96 - nx * .28
-            lat = math.asin(max(-1, min(1, v)))
-            lon = math.asin(max(-1, min(1, u / max(1e-6, math.cos(lat)))))
-            check = math.floor(lat / (math.pi / 6)) + math.floor((lon + turn) / (math.pi / 6))
-            row.append(1 if r > .93 else 3 if check % 2 else 2)
-        rows.append(row)
+            wide = min(.5 + along * .45, 1.9) if along < 6 else 2.0 if along < 9 else 1.5
+            if abs(across) < wide + .7:
+                inside = abs(across) < wide - .1
+                rows[y][x] = 1 if not inside else 3 if along < 6 else 2 if along < 9 else 0 if across < 0 else 1
+
+
+def image(selected):
+    rows = [[0] * W for _ in range(H)]
+    ellipse(rows, 27, 17, 26, 12, 1)
+    ellipse(rows, 25.5, 16, 26, 12, 2, 1)
+    ellipse(rows, 33, 22, 6, 2.8, 0, 1)  # the hole for the thumb
+    ellipse(rows, 10, 14, 5, 2.4, 3, 1)
+    ellipse(rows, 20, 8.5, 5, 2.4, 1)
+    ellipse(rows, 15, 21, 5, 2.4, 0, 1)
+    if selected:
+        for x in range(15, 36):  # a stroke of paint
+            y = 15 + (1 if x % 12 < 6 else 0)
+            rows[y][x] = rows[y + 1][x] = 3
+        brush(rows, 34, 15)
+    else:
+        brush(rows, 25, 15)
     return rows
 
 
@@ -43,8 +63,8 @@ gadget = struct.pack(">I4h3H5IHI", 0, 0, 0, W, H, 6, 3, 1, 1, 1, 0, 0, 0, 0, 1) 
 disk_object = struct.pack(">HH", 0xE310, 1) + gadget
 disk_object += struct.pack(">BBIIIIIII", 3, 0, 0, 1, 0x80000000, 0x80000000, 0, 0, 16384)  # a tool
 head = struct.pack(">5hIBBI", 0, 0, W, H, 2, 1, 3, 0, 0)
-tooltypes = [b"(GrokToys AAA/Nyx demo)"]
-data = disk_object + head + planes(image(0)) + head + planes(image(math.pi / 6))
+tooltypes = [b"(GrokToys paint program for ECS, AGA and AAA/Nyx)"]
+data = disk_object + head + planes(image(False)) + head + planes(image(True))
 data += struct.pack(">I", (len(tooltypes) + 1) * 4)
 for t in tooltypes:
     data += struct.pack(">I", len(t) + 1) + t + b"\0"

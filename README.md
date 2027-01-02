@@ -105,6 +105,12 @@ An `.hdz` is a gzipped `.hdf`. It works wherever a hard disk does: IDE and SCSI,
 
 Sound has priority over the picture. When other programs leave too little time, the emulator shows fewer pictures and keeps the music going. It makes up for hold-ups of up to a quarter of a second. Each time the sound does run dry, it keeps 20 ms more in reserve, up to 180 ms, and goes back to 40 ms after a few quiet minutes.
 
+## NyxPaint
+
+`NyxPaint` on the Workbench disk is a paint and animation program in the style of the classic Amiga ones. It paints in every mode of the machine: PAL and NTSC from low to super high resolution with up to 256 colours, EHB, HAM6 and HAM8, and all AAA/Nyx formats with HAM10, 16-bit and 24-bit colour up to 1280x1024. Open the `WB31` disk and double-click the icon. Like the demo, it is added at the next start to disks that were already set up (`S/AAA-NyxPaint` records that).
+
+It reads and writes IFF ILBM and ANIM files, uses the 64-bit instructions of the 68060-64, and keeps frames and undo steps in the memory above 4 GB. [docs/NYXPAINT.md](docs/NYXPAINT.md) has the tools, keys and details.
+
 ## AAABoing demo
 
 `AAABoing` on the Workbench disk is the 1984 Boing ball for the AAA/Nyx chipset. Open the `WB31` disk and double-click the icon. It is added at the next start to disks that were already set up; `S/AAA-BoingDemo` records that. An unchanged earlier version of the demo on the disk is replaced.

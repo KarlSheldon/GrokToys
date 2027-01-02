@@ -40,6 +40,7 @@ add_library(a500core
   src/host/hdz_image.cpp
   src/host/aaa_patch.cpp
   src/host/aaa_boing_demo.cpp
+  src/host/nyx_paint.cpp
   src/host/aaa_disk_patch.cpp
   src/host/disk_tools_patch.cpp
   src/host/ffs_volume.cpp
