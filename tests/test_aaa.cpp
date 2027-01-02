@@ -1010,6 +1010,36 @@ static void test_scsi_cdrom() {
   cfg.cdrom = one;
   const auto last = std::make_unique<a500::Machine>(cfg);
   expect(last->gvp().cdrom_inserted(), "a CD from the settings is in the drive at the start");
+
+  // Near disk access a fast CPU may run ahead of time, which drops sound. So that must not happen
+  // for a look into an empty drive, nor while something plays.
+  cfg.cdrom.clear();
+  cfg.cpu_mhz = a500::Config::kJit66;
+  const auto fast = std::make_unique<a500::Machine>(cfg);
+  const auto ask = [&](std::vector<uint8_t> cdb) {
+    cdb.resize(10);
+    fast->gvp().exec_cdrom_cdb(cdb.data(), 10, in);
+    for (int i = 0; i < 2; ++i) fast->run_frame();
+    return fast->turbo_io_active();
+  };
+  expect(!ask({0x00}) && !ask({0x03, 0, 0, 0, 18}) && !ask({0x25}) && !ask({0x43, 0, 0, 0, 0, 0, 0, 0, 12}),
+         "a look for a CD in an empty drive is no disk access");
+  a500::CdRomImage again;
+  expect(a500::load_cdrom_image(one, again), "the test CD loads again");
+  fast->gvp().insert_cdrom(std::move(again), true);
+  const std::vector<uint8_t> read = {0x28, 0, 0, 0, 0, 16, 0, 0, 1, 0};
+  expect(!ask({0x00}) && ask(read), "a silent Amiga hurries while the CD is read");
+  auto& mary = fast->aaa_chipset();
+  for (uint32_t i = 0; i < 256; ++i) fast->write16(0x12000 + i * 2, i & 16 ? 0x2000 : 0xE000);
+  mary.write32(0x4B8, 0x12000);
+  mary.write32(0x4BC, 256);
+  mary.write32(0x4C0, 80);
+  mary.write32(0x4C4, 64);
+  mary.write32(0x4CC, 0xB);
+  expect(!ask(read), "but not while sound plays");
+  mary.write32(0x4CC, 0);
+  for (int i = 0; i < 60; ++i) fast->run_frame();
+  expect(ask(read), "and again when it is silent");
   fs::remove_all(dir);
 }
 

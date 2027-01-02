@@ -20,6 +20,8 @@ The demo scene of Nyx3D in 320x256 takes 122 seconds at Turbo, 21 at 110 MIPS, a
 
 The emulation of one processor is one thread, so a faster core counts and more cores do not. They are free for Windows, the display and the sound.
 
+While a disk is busy, a fast CPU (Turbo or the JIT) runs the Amiga ahead of time, so that it starts and loads sooner. Those frames are not heard, so it stops as soon as something plays.
+
 ## When it works
 
 - With every 68020, 68030, 68040, 68060 and 68060-64. The speeds are there for a 68000 too, but it is always interpreted.

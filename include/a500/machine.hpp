@@ -1313,6 +1313,7 @@ class Machine : public Bus {
   bool floppy_dma_seen_ = false;
   int floppy_turbo_frames_ = 0;
   int hd_turbo_frames_ = 0;
+  int sound_frames_ = 0;  // more than 0 while something plays
   std::deque<uint8_t> key_queue_;
   int key_wait_e_ = 0;
   void audio_to_stereo();

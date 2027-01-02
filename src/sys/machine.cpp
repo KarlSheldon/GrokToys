@@ -6278,7 +6278,8 @@ bool Machine::reload_hd_slot_live(int slot) {
 }
 
 bool Machine::turbo_io_active() const {
-  const bool turbo_sys = (cfg_.cpu_mhz >= 28);
+  // Frames that run ahead of time are not heard, so a fast CPU alone is no reason while sound plays.
+  const bool turbo_sys = cfg_.cpu_mhz >= 28 && sound_frames_ == 0;
   return ((cfg_.turbo_floppy || turbo_sys) && floppy_turbo_frames_ > 0) ||
          ((cfg_.turbo_hd || turbo_sys) && hd_turbo_frames_ > 0);
 }
@@ -6923,6 +6924,12 @@ void Machine::run_frame() {
     for (size_t i = 0; i < audio_.size(); ++i) {
       audio_[i] = static_cast<int16_t>((audio_stereo_[i * 2] + audio_stereo_[i * 2 + 1]) / 2);
     }
+  }
+  const auto [low, high] = std::minmax_element(audio_stereo_.begin(), audio_stereo_.end());
+  if (low != audio_stereo_.end() && *high - *low > 32) {
+    sound_frames_ = 50;
+  } else if (sound_frames_ > 0) {
+    --sound_frames_;
   }
 }
 
