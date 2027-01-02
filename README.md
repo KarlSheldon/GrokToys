@@ -65,11 +65,19 @@ The A4091 SCSI disk can use partitions anywhere on a disk larger than 4 GB. At e
 
 ## Menus
 
-The menu bar has Floppy, IDE Hard Disk, SCSI Hard Disk, SCSI CD-ROM, CPU, Monitor and ROM. For the full one, with the other models, expansions and tools, set `all_menus=1` in `a500-roms.ini` while the emulator is closed.
+The menu bar has Floppy, IDE Hard Disk, SCSI Hard Disk, SCSI CD-ROM, CPU, Monitor, ROM and Shared Folder. For the full one, with the other models, expansions and tools, set `all_menus=1` in `a500-roms.ini` while the emulator is closed.
 
 A disk can be attached in one place only. Attaching it somewhere else moves it. The Amiga sees IDE HD1 only when there is an IDE HD0.
 
 When the boot disk is damaged, the emulator says so at the start and offers a fresh one from its `.hdz`. The damaged disk is kept under another name. Without `roms/a4091.rom` the Amiga cannot start from SCSI, so the disk is then used on IDE.
+
+## Shared folder (PC:)
+
+The folder `shared` next to `AiAAA.exe` is the volume `PC:` on the Amiga. Both sides read and write the same files, at once and without a restart. *Shared Folder > Open the folder* shows it in Windows.
+
+- In the Workbench, files without an icon appear with *Window > Show > All Files*. In the Shell and in file requesters they are always there.
+- The Amiga cannot leave this folder, and it cannot make files with names that Windows does not allow. Comments and protection bits are not kept.
+- The emulator adds `L:pc-handler` and `DEVS:DOSDrivers/PC` to the Workbench disk once; `S/AAA-PCShare` records that. The source is in `guest/pcshare` and `src/host/pc_share.cpp`.
 
 ## CD-ROM drive
 
@@ -107,7 +115,7 @@ Sound has priority over the picture. When other programs leave too little time, 
 
 ## NyxPaint
 
-`NyxPaint` on the Workbench disk is a paint and animation program in the style of the classic Amiga ones. It paints in every mode of the machine: PAL and NTSC from low to super high resolution with up to 256 colours, EHB, HAM6 and HAM8, and all AAA/Nyx formats with HAM10, 16-bit and 24-bit colour up to 1280x1024. Open the `WB31` disk and double-click the icon. Like the demo, it is added at the next start to disks that were already set up (`S/AAA-NyxPaint` records that).
+`NyxPaint` on the Workbench disk is a paint and animation program in the style of the classic Amiga ones. It paints in every mode of the machine: PAL and NTSC from low to super high resolution with up to 256 colours, EHB, HAM6 and HAM8, and all AAA/Nyx formats with HAM10, 16-bit and 24-bit colour up to 1280x1024. It loads and saves IFF, PNG and JPEG. Open the `WB31` disk and double-click the icon. Like the demo, it is added at the next start to disks that were already set up (`S/AAA-NyxPaint` records that).
 
 It reads and writes IFF ILBM and ANIM files, uses the 64-bit instructions of the 68060-64, and keeps frames and undo steps in the memory above 4 GB. [docs/NYXPAINT.md](docs/NYXPAINT.md) has the tools, keys and details.
 

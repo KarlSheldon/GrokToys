@@ -739,6 +739,7 @@ Machine::Machine(Config cfg)
   }
   // After every substitution above, so whichever Kickstart is used gets the modes.
   aaa_patch_ = {};
+  pc_share_.configure(cfg_.a4000 != 0 ? cfg_.pc_share : std::string(), [this](uint32_t addr, size_t n) { return ram_span(addr, n); });
   if (cfg_.aaa && cfg_.aaa_modes_patch && !kick_.empty()) aaa_patch_ = patch_kickstart_for_aaa(kick_);
   if (cfg_.a3000 != 0 && cfg_.hdf.empty() && cfg_.scsi_hd0.empty()) {
     const char* a3k_hd = (cfg_.a3000 == 5) ? "disks/a3500_wb20.hdf"
@@ -2072,6 +2073,7 @@ void Machine::install_boot_rom() {
 }
 
 void Machine::external_reset() {
+  pc_share_.reset();
   chipset_.reset();
   cia_a_.reset();
   cia_b_.reset();
@@ -4405,6 +4407,9 @@ uint16_t Machine::read16(uint32_t addr) {
     const uint32_t off = (addr - 0x00F80000u) & (kick_.size() == 256 * 1024 ? 0x3FFFFu : 0x7FFFFu);
     if (off + 1 < kick_.size()) return static_cast<uint16_t>((static_cast<uint16_t>(kick_[off]) << 8) | kick_[off + 1]);
   }
+  if ((addr & ~7u) == PcShare::kRegisters && pc_share_.on()) {
+    return addr < PcShare::kRegisters + 4 ? 0 : static_cast<uint16_t>(PcShare::kMagic >> (addr & 2 ? 0 : 16));
+  }
   if (addr >= 0x01000000u) {
     if (!cpu_24bit_bus()) {
       if (cfg_.walker) {
@@ -4601,6 +4606,11 @@ void Machine::write16(uint32_t addr, uint16_t value) {
     apply_ramsey_bus_timing();
     p[0] = static_cast<uint8_t>(value >> 8);
     p[1] = static_cast<uint8_t>(value);
+    return;
+  }
+  if ((addr & ~3u) == PcShare::kRegisters && pc_share_.on()) {
+    if (addr & 2) pc_share_.call(static_cast<uint32_t>(pc_share_high_) << 16 | value);
+    else pc_share_high_ = value;
     return;
   }
   if ((addr & 0xFFFF0000u) == 0xFF000000u) {

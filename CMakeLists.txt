@@ -41,6 +41,7 @@ add_library(a500core
   src/host/aaa_patch.cpp
   src/host/aaa_boing_demo.cpp
   src/host/nyx_paint.cpp
+  src/host/pc_share.cpp
   src/host/aaa_disk_patch.cpp
   src/host/disk_tools_patch.cpp
   src/host/ffs_volume.cpp
@@ -82,6 +83,9 @@ target_link_libraries(a500video PRIVATE a500core d3d11 d3dcompiler dxgi user32 g
 add_executable(aaa_tests tests/test_aaa.cpp)
 target_link_libraries(aaa_tests PRIVATE a500core)
 
+add_executable(share_tests tests/test_share.cpp)
+target_link_libraries(share_tests PRIVATE a500core)
+
 if(WIN32)
   add_executable(AiAAA WIN32
     src/frontend/video_d3d11.cpp
@@ -106,4 +110,5 @@ endif()
 enable_testing()
 add_test(NAME cpu COMMAND a500cpu WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME video COMMAND a500video WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME share COMMAND share_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME aaa COMMAND aaa_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

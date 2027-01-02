@@ -1,5 +1,6 @@
 #pragma once
 
+#include "a500/pc_share.hpp"
 #include "a500/disk_file.hpp"
 #include "a500/a3000_hw.hpp"
 #include "a500/aaa.hpp"
@@ -188,6 +189,7 @@ struct Config {
   bool aaa = false;              // AAA/Nyx chipset (Andrea/Linda/Monica/Mary) in place of AGA
   bool cpu64 = false;            // 68060-64 extensions: 64-bit data paths and extra opcodes
   bool aaa_modes_patch = true;   // add the native AAA/Nyx screen modes to Kickstart and the boot disk
+  std::string pc_share;          // a folder that the Amiga sees as the volume PC:
   int aaa_chip_mb = 16;          // AAA Chip RAM: 2 MB compatibility or 16 MB VRAM-class
   int aaa_fast_mb = 4096;        // CPU Fast RAM for the AAA machine (up to 4 GB)
   int a4000_ram_mb = 16;          // 2, 4, 8, 16 MB motherboard 32-bit Fast RAM at $07000000..$07FFFFFF
@@ -1085,6 +1087,8 @@ class Machine : public Bus {
   // Host memory behind n bytes of plain RAM, or null when they are not all in one RAM area.
   uint8_t* ram_span(uint32_t addr, size_t n);
   void scsi_disk_transfer(int unit, uint32_t io);
+  PcShare pc_share_;
+  uint16_t pc_share_high_ = 0;  // of an address that is being written
   MemoryRegionProps memory_region_props(uint32_t addr) const;
   std::vector<MemoryRegionProps> active_memory_regions() const;
   std::string memory_architecture_summary() const;

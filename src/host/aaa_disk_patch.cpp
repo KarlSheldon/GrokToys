@@ -16,6 +16,7 @@ namespace {
 constexpr const char* kMarker = "S/AAA-FirstLaunch";
 constexpr const char* kDemoMarker = "S/AAA-BoingDemo";
 constexpr const char* kPaintMarker = "S/AAA-NyxPaint";
+constexpr const char* kPcMarker = "S/AAA-PCShare";
 constexpr const char* kCdMarker = "S/AAA-CDROM";
 
 // Workbench 3.1 has the CD filesystem but no mount file for it. The A4091 has the drive as unit 2.
@@ -41,6 +42,14 @@ constexpr std::string_view kCdMountFile =
     "GlobVec         = -1\n"
     "DosType         = 0x43443031\n"
     "Activate        = 1\n";
+
+constexpr std::string_view kPcMountFile =
+    "/* A folder of the PC. In Windows it is the folder shared, next to the emulator. */\n"
+    "Handler   = L:pc-handler\n"
+    "StackSize = 4096\n"
+    "Priority  = 5\n"
+    "GlobVec   = -1\n"
+    "Activate  = 1\n";
 
 std::array<uint32_t, 3> amiga_now() {
   constexpr int64_t kAmigaEpoch = 252460800;  // 1 January 1978 in Unix time
@@ -117,6 +126,7 @@ bool replace_known(FfsVolume& vol, const char* path, const std::vector<uint8_t>&
       {"AAABoing", 251488, 0x572D42F3F4756026ull},  // drew every picture again
       {"AAABoing", 250544, 0xB6D3E88CCE3597C1ull},  // M took effect only when the ball landed
       {"Libs/68060.library", 496, 0xA32B716034464C83ull},
+      {"NyxPaint", 248460, 0x5B66A05CF32DB005ull},  // without PNG and JPEG
       {"Libs/68060.library", 1316, 0x9F2A668A7029D94Bull},  // called a 68030 a 68060
   };
   const auto file = vol.find(path);
@@ -136,12 +146,17 @@ void update_files(FfsVolume& vol, AaaDiskReport& report) {
   if (!vol.bitmap_valid()) return;
   const bool demo = replace_known(vol, "AAABoing", aaa_boing_demo());
   const bool library = replace_known(vol, "Libs/68060.library", build_68060_library());
-  if (!demo && !library) return;
+  const bool paint = replace_known(vol, "NyxPaint", nyx_paint());
+  if (!demo && !library && !paint) return;
   vol.commit();
   report.applied = true;
   if (demo) {
     report.added.push_back("AAABoing");
     report.message += "; AAABoing demo updated";
+  }
+  if (paint) {
+    report.added.push_back("NyxPaint");
+    report.message += "; NyxPaint updated";
   }
   if (library) {
     report.added.push_back("Libs/68060.library");
@@ -181,6 +196,22 @@ void add_cdrom(FfsVolume& vol, AaaDiskReport& report) {
   report.added.push_back("Devs/DOSDrivers/CD0");
   report.applied = true;
   report.message += "; CD-ROM drive CD0: added";
+}
+
+// The PC's folder as PC:, once, also on disks that an earlier version set up.
+void add_pc_share(FfsVolume& vol, AaaDiskReport& report) {
+  if (!vol.bitmap_valid() || vol.find(kPcMarker) || !vol.find("Devs/DOSDrivers") || !vol.find("L") || vol.find("Devs/DOSDrivers/PC")) return;
+  const auto now = amiga_now();
+  if (!vol.add_file("L/pc-handler", pc_share_handler(), 0, now)) return;
+  vol.add_file("Devs/DOSDrivers/PC", {kPcMountFile.begin(), kPcMountFile.end()}, 0, now);
+  const std::string note =
+      "GrokToys added the PC's shared folder to this disk: DEVS:DOSDrivers/PC and L:pc-handler.\n"
+      "You can delete them. Delete this file as well to get them again at the next start.\n";
+  vol.add_file(kPcMarker, {note.begin(), note.end()}, 0, now);
+  vol.commit();
+  report.added.insert(report.added.end(), {"L/pc-handler", "Devs/DOSDrivers/PC"});
+  report.applied = true;
+  report.message += "; shared folder PC: added";
 }
 
 // Repairs for disks above 4 GB in Workbench's own disk programs, and the name of the 68060 in
@@ -245,6 +276,12 @@ AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path) {
       update_files(vol, report);
     } catch (const std::exception& e) {
       report.message += std::string("; AAABoing demo not added: ") + e.what();
+    }
+    try {
+      FfsVolume vol(hdf_path, i);
+      add_pc_share(vol, report);
+    } catch (const std::exception& e) {
+      report.message += std::string("; shared folder not added: ") + e.what();
     }
     try {
       FfsVolume vol(hdf_path, i);

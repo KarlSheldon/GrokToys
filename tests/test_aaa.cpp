@@ -206,6 +206,23 @@ static void test_disk_patch() {
   }
   expect(!a500::patch_workbench_disk_for_aaa(hdf).applied, "both are added only once");
 
+  // The PC's folder needs the drawers of a Workbench disk.
+  {
+    a500::FfsVolume v(hdf, 0);
+    v.add_file("L/Port-Handler", bytes("x"), 0, {});
+    v.add_file("Devs/DOSDrivers/PIPE", bytes("x"), 0, {});
+    v.commit();
+  }
+  const auto share = a500::patch_workbench_disk_for_aaa(hdf);
+  expect(share.applied && share.added == std::vector<std::string>{"L/pc-handler", "Devs/DOSDrivers/PC"}, "the driver of PC: is added");
+  {
+    a500::FfsVolume v(hdf, 0);
+    const auto handler = v.read(v.find("L/pc-handler")), mount = v.read(v.find("Devs/DOSDrivers/PC"));
+    expect(handler == a500::pc_share_handler() && be32(handler, 0) == 0x3F3u, "the handler of PC: is on the disk");
+    expect(std::string(mount.begin(), mount.end()).find("L:pc-handler") != std::string::npos, "and its mount file names it");
+  }
+  expect(!a500::patch_workbench_disk_for_aaa(hdf).applied, "only once");
+
   // An unvalidated volume (bitmap flag clear) must wait, without any write.
   a500::create_hdf(hdf, 20, true, true, "WB31");
   {

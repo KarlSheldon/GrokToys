@@ -643,6 +643,7 @@ constexpr int kIdBridgePkg = 8537;
 constexpr int kIdBridgeMan = 8538;
 constexpr int kIdBridgePdf = 8539;
 constexpr int kIdAmigaHostFolderAttach = 8540;  // Attach Host Folder as AmigaOS Hard Drive (DH1:/HostShared)
+constexpr int kIdOpenSharedFolder = 8549;      // The folder that the Amiga sees as PC:
 constexpr int kIdAmigaHostFolderDetach = 8541;
 constexpr int kIdZz9000EnableSuite = 8550;
 constexpr int kIdZz9000axToggle = 8551;
@@ -1040,6 +1041,9 @@ float* slider_slot(int i) {
     default: return &g_video.colour;
   }
 }
+
+std::filesystem::path exe_dir();
+std::filesystem::path shared_folder() { return exe_dir() / "shared"; }  // PC: on the Amiga
 
 std::filesystem::path exe_dir() {
   static std::filesystem::path dir = []() {
@@ -2215,6 +2219,13 @@ void rebuild() {
   };
   g_mac.reset();  // first: two machines need twice the memory, and this one still has the disks open
   g_print = std::make_unique<a500::PrintSpool>(pc);
+  {
+    const auto shared = shared_folder();
+    std::error_code ec;
+    std::filesystem::create_directories(shared, ec);
+    const auto name = shared.u8string();
+    g_cfg.pc_share.assign(name.begin(), name.end());
+  }
   g_mac = std::make_unique<a500::Machine>(g_cfg);
   if (g_mac->aaa_disk_report().applied) {
     // First launch: also leave copies of the AAA tools and the readme on the PC side.
@@ -7465,6 +7476,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             open_manual_in_host_viewer(hwnd, binf->manual_pdf);
           }
         }
+      } else if (id == kIdOpenSharedFolder) {
+        std::error_code ec;
+        std::filesystem::create_directories(shared_folder(), ec);
+        ShellExecuteW(hwnd, L"open", shared_folder().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
       } else if (id == kIdAmigaHostFolderAttach) {
         BROWSEINFOW bi{};
         bi.hwndOwner = hwnd;
@@ -8611,6 +8626,9 @@ HMENU make_short_menu() {
   AppendMenuW(rom, MF_POPUP, reinterpret_cast<UINT_PTR>(kick), L"ROMs in the roms folder");
   add(rom, 0, nullptr);
   add(rom, kIdReset, L"Reset the Amiga");
+
+  HMENU shared = menu(L"Shared Folder");
+  add(shared, kIdOpenSharedFolder, L"Open the folder that is PC: on the Amiga");
   return bar;
 }
 
@@ -9466,6 +9484,7 @@ HMENU make_menu() {
   AppendMenuW(hds, MF_STRING, kIdHdRo + 1, L"HD1 read-only");
   AppendMenuW(hds, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(hds, MF_STRING, kIdAmigaHostFolderAttach, L"Attach Host Folder as AmigaOS Hard Drive (DH1:/HostShared)...");
+  AppendMenuW(hds, MF_STRING, kIdOpenSharedFolder, L"Open the shared folder (PC: on the Amiga)");
   AppendMenuW(hds, MF_STRING, kIdAmigaHostFolderDetach, L"Detach AmigaOS Host Folder Hard Drive");
   AppendMenuW(hds, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(hds, MF_STRING, kIdBridgePcHdFreedos, L"PC Bridgeboard C: Reset / Use 20 MB FreeDOS Hard Drive");
