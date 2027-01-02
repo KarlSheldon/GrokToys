@@ -8578,7 +8578,12 @@ HMENU make_short_menu() {
   add(cd, kIdCdInsert, L"Insert CD (.iso, .cue, .bin, .img)...");
   add(cd, kIdCdEject, L"Eject CD");
 
-  add_cpu_choices(menu(L"CPU"));
+  HMENU cpu = menu(L"CPU");
+  add_cpu_choices(cpu);
+  add(cpu, 0, nullptr);
+  add(cpu, kIdCpu7, L"Normal speed");
+  add(cpu, kIdCpu14, L"Fast");
+  add(cpu, kIdCpu28, L"Turbo");
 
   HMENU monitor = menu(L"Monitor");
   for (int i = 0; i < kViewResCount; ++i) {

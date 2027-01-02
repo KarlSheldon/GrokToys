@@ -77,7 +77,7 @@ The A4000 has a CD-ROM drive as SCSI unit 2 on the A4091. Use *SCSI CD-ROM > Ins
 
 ## Choosing the processor
 
-The *CPU* menu has five processors, all with MMU and FPU. A change restarts the Amiga.
+The *CPU* menu has five processors, all with MMU and FPU. A change restarts the Amiga. Below them are three speeds: Normal, Fast (twice) and Turbo (as fast as it goes). They take effect at once.
 
 - 68030 with a 68881 or a 68882
 - 68040

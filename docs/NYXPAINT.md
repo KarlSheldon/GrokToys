@@ -67,7 +67,7 @@ The page, frames and undo are kept in Fast RAM. With a 68060-64 they go above 4 
 
 The 68060-64 also turns pixels into bitplanes and back, 32 at a time in four 64-bit registers, and copies large blocks. On any other processor from the 68020 up the program uses table-driven code that gives the same result. It does not need an FPU.
 
-At the default speed of the emulator a full redraw takes the times below. Painting is immediate in all formats, because only what has changed is sent to the display. The Fast and Turbo settings in the emulator's Speed menu shorten everything.
+At normal speed of the emulator a full redraw takes the times below. Painting is immediate in all formats, because only what has changed is sent to the display. With **CPU > Turbo** in the emulator's menu it is about three times as fast; the setting works at once, without a restart.
 
 | Screen | Full redraw |
 | --- | --- |
