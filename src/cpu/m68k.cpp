@@ -1066,7 +1066,7 @@ void M68k::exec_mul_long(uint16_t op) {
       if (d[dl] & 0x80000000u) sr |= SR_N;
     }
   }
-  cycles += 20;
+  cycles += cached_cpu_060_plus_ ? 0 : 20;  // 2 clocks on a 68060: less than its two words take to fetch
 }
 
 void M68k::exec_div_long(uint16_t op) {
@@ -2383,11 +2383,11 @@ void M68k::mul_div(uint16_t op, bool is_div, bool is_signed) {
       auto b16 = static_cast<int16_t>(s16);
       res = static_cast<uint32_t>(static_cast<int32_t>(a16) * static_cast<int32_t>(b16));
       // M68000UM Section 8.3: MULS = 38 + 2*m where m is 01/10 bit-pair transitions in (src << 1)
-      cycles += cached_cpu_030_ ? 16 : (34 + 2 * popcount16(static_cast<uint16_t>(s16 ^ (s16 << 1))));
+      cycles += cached_cpu_060_plus_ ? 0 : cached_cpu_030_ ? 16 : (34 + 2 * popcount16(static_cast<uint16_t>(s16 ^ (s16 << 1))));
     } else {
       res = (d[dn_idx] & 0xffffu) * s16;
       // M68000UM Section 8.3: MULU = 38 + 2*popcount(src) (fetch already added 4 -> +34 + 2*pop)
-      cycles += cached_cpu_030_ ? 16 : (34 + 2 * popcount16(s16));
+      cycles += cached_cpu_060_plus_ ? 0 : cached_cpu_030_ ? 16 : (34 + 2 * popcount16(s16));
     }
     d[dn_idx] = res;
     set_logic(res, 4);
