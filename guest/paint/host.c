@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 
 #include "host.h"
+#include "sound.h"
 
 struct Disp D;
 char arg_files[16][256], arg_rest[256];
@@ -245,6 +246,7 @@ void f_close(int f) {
   open_files[f] = 0;
 }
 int f_delete(const char *name) { return !outside(name) && !remove(name); }
+int f_rename(const char *from, const char *to) { return !outside(from) && !outside(to) && !rename(from, to); }
 void f_here(char *path) { *path = 0; }
 int f_list(const char *path, struct Dirent *e, int max) {
   DIR *d = outside(path) ? 0 : opendir(*path ? path : ".");
@@ -312,3 +314,20 @@ void p2c64(const u8 *const *planes, u8 *to, int units) {
   for (i = 0; i < units * 32; ++i)
     for (k = to[i] = 0; k < 8; ++k) to[i] |= (u8)((planes[k][i >> 3] >> (7 - (i & 7)) & 1) << k);
 }
+
+/* ---- sound: what would be heard is kept ---- */
+
+s16 *heard;
+int nheard, room_heard, audio_trouble;
+int audio_open(void) { return !audio_trouble; }
+int audio_free(void) { return 1; }
+void audio_put(const s16 *p) {
+  if (nheard + AUDIO_BLOCK > room_heard) {
+    room_heard = room_heard * 2 + AUDIO_BLOCK * 64;
+    heard = realloc(heard, (size_t)room_heard * 4);
+  }
+  memcpy(heard + nheard * 2, p, AUDIO_BLOCK * 4);
+  nheard += AUDIO_BLOCK;
+}
+void audio_stop(void) {}
+void audio_close(void) {}

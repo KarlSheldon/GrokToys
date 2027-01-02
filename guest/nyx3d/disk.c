@@ -5,10 +5,11 @@
  *   HEAD  version (1), frames, frames in a second, current frame
  *   REND  the settings for pictures
  *   MATS  number of materials, and each of them
+ *   SOUN  the file with the sound, its loudness, the frame where it begins, 1 to repeat it; not when there is none
  *   TREE  the objects: what it is, its name, place and points, the number of things in it, then those
  * A reader takes as many numbers as a chunk has, so that later versions can add some.
  */
-#include "n3d.h"
+#include "form3.h"
 
 char scene_name[PATH];
 
@@ -51,6 +52,12 @@ static void io_text(struct Pipe *f, char *s, int n) { /* n: a multiple of four *
     f->p += n, f->left -= n;
   }
 }
+static void io_sound(struct Pipe *f, struct Sound *s) {
+  io_text(f, s->file, PATH);
+  io32(f, &s->volume), io32(f, &s->start), io32(f, &s->round);
+  if (!f->out) s->volume = CLAMP(s->volume, 0, 400), s->start = CLAMP(s->start, 1, 99999), s->round = s->round != 0;
+}
+static int with_sound; /* in files; but not when a change is undone */
 static u32 chunk(struct Out *o, const char *id) {
   w32(o, r32((const u8 *)id)), w32(o, 0);
   return o->n;
@@ -159,6 +166,7 @@ int scene_pack(struct Out *o) {
   chunk_end(o, at), at = chunk(o, "MATS");
   w32(o, (u32)nmats);
   for (i = 0; i < nmats; ++i) io_mat(&f, &mats[i]);
+  if (with_sound && *SND.file) chunk_end(o, at), at = chunk(o, "SOUN"), io_sound(&f, &SND);
   chunk_end(o, at), at = chunk(o, "TREE");
   objects_left = 0x7FFFFFFF;
   if (!io_obj(&f, &top, 0)) o->bad = 1;
@@ -169,11 +177,13 @@ int scene_pack(struct Out *o) {
 static void set_here(struct Obj *top) { here = top; }
 const char *scene_unpack(const u8 *d, int n, int insert) {
   static struct Mat got[MAXMATS];
+  static struct Sound snd;
   int ngot = 0, i, to[MAXMATS];
   const u8 *end = d + n;
   struct Obj *tree_ = 0, *was_here = here, *o;
   struct Render r = R;
   int v[4] = {1, frames3, fps3, (int)now3}, ok = 1;
+  *snd.file = 0;
   if (n < 12 || r32(d) != r32((const u8 *)"FORM") || r32(d + 8) != r32((const u8 *)"NY3D")) return "This is no scene.";
   for (d += 12; end - d >= 8 && ok;) {
     const u32 id = r32(d), size = r32(d + 4);
@@ -190,6 +200,9 @@ const char *scene_unpack(const u8 *d, int n, int insert) {
       if (ngot < 0 || ngot > MAXMATS) ok = 0, ngot = 0;
       for (i = 0; i < ngot && !f.bad; ++i) io_mat(&f, &got[i]);
       ok &= !f.bad;
+    } else if (id == r32((const u8 *)"SOUN")) {
+      io_sound(&f, &snd);
+      if (f.bad) *snd.file = 0;
     } else if (id == r32((const u8 *)"TREE") && !tree_) {
       objects_left = 200000;
       ok = io_obj(&f, &tree_, 0);
@@ -227,6 +240,10 @@ const char *scene_unpack(const u8 *d, int n, int insert) {
     world = tree_;
     set_here(level);
   }
+  if (with_sound) {
+    sound_drop(&SND);
+    if (*snd.file) SND = snd;
+  }
   frames3 = CLAMP(v[1], 1, 100000), fps3 = CLAMP(v[2], 1, 100), now3 = (float)CLAMP(v[3], 0, 100000);
   R = r;
   if (ngot) {
@@ -239,18 +256,28 @@ const char *scene_unpack(const u8 *d, int n, int insert) {
 
 const char *scene_save(const char *name) {
   struct Out o = {0, 0, 0, 0};
-  if (!scene_pack(&o)) {
+  int ok;
+  with_sound = 1, ok = scene_pack(&o), with_sound = 0;
+  if (!ok) {
     mem_put(o.p);
     return no_memory;
   }
   return out_file(&o, name);
+}
+int is_scene(const char *name) {
+  u8 b[12];
+  const int f = f_open(name, 0), n = f ? f_read(f, b, 12) : 0;
+  if (f) f_close(f);
+  return n == 12 && r32(b) == r32((const u8 *)"FORM") && r32(b + 8) == r32((const u8 *)"NY3D");
 }
 const char *scene_load(const char *name, int insert) {
   int n;
   u8 *d = file_read(name, &n);
   const char *e;
   if (!d) return "The file cannot be read.";
+  with_sound = 1;
   e = n > 12 && r32(d) == r32((const u8 *)"FORM") && r32(d + 8) == r32((const u8 *)"NY3D") ? scene_unpack(d, n, insert) : 0;
+  with_sound = 0;
   if (!e && !(n > 12 && r32(d) == r32((const u8 *)"FORM") && r32(d + 8) == r32((const u8 *)"NY3D"))) {
     mem_put(d);
     return model_load(name);
@@ -261,41 +288,6 @@ const char *scene_load(const char *name, int insert) {
 }
 
 /* ---- models: a list of points and faces grows while the file is read ---- */
-
-struct Grow { struct V *p; int np, rp; int *t; int nt, rt; };
-static int more(void **at, int *room, int want, u32 size) {
-  void *p;
-  int n = *room ? *room : 256;
-  if (want <= *room) return 1;
-  while (n < want) n *= 2;
-  p = mem_get((u32)n * size);
-  if (!p) return 0;
-  copy_mem(p, *at, (u32)*room * size);
-  mem_put(*at);
-  *at = p, *room = n;
-  return 1;
-}
-static int part_end(struct Obj *level, const struct Grow *g, int from, const char *name, u32 rgb) { /* the faces from `from` on become an object, with the points that they use */
-  struct Obj *o;
-  int *to, i, n = 0;
-  if (g->nt <= from) return 1;
-  o = obj_new(T_TRIS, name && *name ? name : 0);
-  to = mem_get((u32)g->np * 4 + 4);
-  if (!o || !to) return obj_free(o), mem_put(to), 0;
-  for (i = from * 3; i < g->nt * 3; ++i)
-    if (!to[g->t[i]]) to[g->t[i]] = ++n;
-  if (!obj_points(o, n, 1) || !(o->tri = mem_get((u32)(g->nt - from) * 12))) return obj_free(o), mem_put(to), 0;
-  o->ntri = g->nt - from;
-  for (i = from * 3; i < g->nt * 3; ++i) {
-    o->tri[i - from * 3] = to[g->t[i]] - 1;
-    o->p[to[g->t[i]] - 1] = g->p[g->t[i]];
-  }
-  o->rgb = rgb;
-  o->flags = F_SMOOTH;
-  mem_put(to);
-  obj_add(level, o);
-  return 1;
-}
 
 static const char *line_word(const char *s, const char *end, char *to, int room) { /* the next word of this line */
   while (s < end && (*s == ' ' || *s == '\t')) ++s;
@@ -311,13 +303,10 @@ static struct Kd *kds;
 static int nkds, rkds;
 static void mtl_read(const char *obj_name, const char *file) { /* only the colours */
   char path[PATH], w[64];
-  int i, n, at = 0;
+  int i, n;
   char *d, *end;
   const char *s;
-  for (i = 0; obj_name[i] && i < PATH - 1; ++i)
-    if (path[i] = obj_name[i], obj_name[i] == '/' || obj_name[i] == ':') at = i + 1;
-  for (i = 0; file[i] && at + i < PATH - 1; ++i) path[at + i] = file[i];
-  path[at + i] = 0;
+  beside(path, obj_name, file);
   d = (char *)file_read(path, &n);
   if (!d) return;
   for (s = d, end = d + n; s < end;) {
@@ -334,9 +323,10 @@ static void mtl_read(const char *obj_name, const char *file) { /* only the colou
   mem_put(d);
 }
 static const char *obj_read(const char *name, const char *s, const char *end, struct Obj *level) {
-  struct Grow g = {0, 0, 0, 0, 0, 0};
+  struct Grow g = {0};
   char w[64], part[24] = {0};
-  int from = 0, ok = 1;
+  static int c[1024];
+  int ok = 1;
   u32 rgb = 0xC0C0C0;
   nkds = 0;
   while (s < end && ok) {
@@ -345,29 +335,22 @@ static const char *obj_read(const char *name, const char *s, const char *end, st
       struct V p;
       float *f = &p.x;
       int i;
-      if (!(ok = more((void **)&g.p, &g.rp, g.np + 1, sizeof(*g.p)))) break;
-      for (i = 0; i < 3; ++i) q = line_word(q, end, w, sizeof(w)), f[i] = clampf(str_float_val(w), -1e9f, 1e9f);
-      g.p[g.np++] = p;
+      for (i = 0; i < 3; ++i) q = line_word(q, end, w, sizeof(w)), f[i] = str_float_val(w);
+      ok = grow_point(&g, p) >= 0;
     } else if (!w[1] && w[0] == 'f') {
-      int c[3], n = 0;
+      int n = 0;
       for (;;) {
         int v;
         q = line_word(q, end, w, sizeof(w));
         if (!*w) break;
         v = str_val(w); /* 1/2/3: the point, and things that we do not need */
         v = v < 0 ? g.np + v : v - 1;
-        if (v < 0 || v >= g.np) continue;
-        if (n < 2) c[n++] = v;
-        else {
-          c[2] = v;
-          if (!(ok = more((void **)&g.t, &g.rt, g.nt + 1, 12))) break;
-          copy_mem(g.t + g.nt++ * 3, c, 12);
-          c[1] = v;
-        }
+        if (v >= 0 && v < g.np && n < COUNT(c)) c[n++] = v;
       }
+      ok = grow_face(&g, c, n, rgb);
     } else if ((!w[1] && (w[0] == 'g' || w[0] == 'o')) || str_same(w, "usemtl")) {
       const int mtl = w[0] == 'u';
-      ok = part_end(level, &g, from, part, rgb), from = g.nt;
+      ok = mtl || grow_end(level, &g, part, 0);
       q = line_word(q, end, w, sizeof(w));
       if (mtl) {
         int i;
@@ -378,8 +361,8 @@ static const char *obj_read(const char *name, const char *s, const char *end, st
     for (s = q; s < end && *s != '\n'; ++s) {}
     ++s;
   }
-  ok = ok && part_end(level, &g, from, part, rgb);
-  mem_put(g.p), mem_put(g.t), mem_put(kds);
+  ok = ok && grow_end(level, &g, part, 0);
+  grow_free(&g), mem_put(kds);
   kds = 0, rkds = nkds = 0;
   return ok ? 0 : no_memory;
 }
@@ -403,7 +386,7 @@ static u32 tds_colour(const u8 *p, const u8 *end) {
   }
   return 0xC0C0C0;
 }
-struct Tds { struct Obj *level; char name[24]; struct Grow g; u32 rgb; };
+struct Tds { struct Obj *level; char name[24]; struct Grow g; int *faces, nfaces; };
 static int tds_read(const u8 *p, const u8 *end, struct Tds *t, int depth) {
   while (end - p >= 6) {
     const u32 id = l16(p), n = l32(p + 2);
@@ -434,64 +417,73 @@ static int tds_read(const u8 *p, const u8 *end, struct Tds *t, int depth) {
       t->name[i] = 0;
       if (q < e && !tds_read(q + 1, e, t, depth + 1)) return 0;
     } else if (id == 0x4100) {
-      int ok;
-      t->g.np = t->g.nt = 0, t->rgb = 0xC0C0C0;
-      ok = tds_read(q, e, t, depth + 1) && part_end(t->level, &t->g, 0, t->name, t->rgb);
-      if (!ok) return 0;
+      t->g.np = t->g.nt = 0;
+      if (!tds_read(q, e, t, depth + 1) || !grow_end(t->level, &t->g, t->name, 0)) return 0;
     } else if (id == 0x4110 && e - q >= 2) {
       const int count = MIN((int)l16(q), (int)((e - q - 2) / 12));
       int i;
-      if (!more((void **)&t->g.p, &t->g.rp, count, sizeof(struct V))) return 0;
-      for (i = 0, q += 2; i < count; ++i, q += 12) t->g.p[i] = v3(lf(q), lf(q + 8), -lf(q + 4)); /* there z goes up */
-      t->g.np = count;
+      for (i = 0, t->g.np = 0, q += 2; i < count; ++i, q += 12)
+        if (grow_point(&t->g, v3(lf(q), lf(q + 8), -lf(q + 4))) < 0) return 0; /* there z goes up */
     } else if (id == 0x4120 && e - q >= 2) {
       const int count = MIN((int)l16(q), (int)((e - q - 2) / 8));
       int i;
-      if (!more((void **)&t->g.t, &t->g.rt, count, 12)) return 0;
+      mem_put(t->faces);
+      t->faces = mem_get((u32)count * 4 + 4), t->nfaces = count; /* where each face has gone */
+      if (!t->faces) return 0;
       for (i = 0, q += 2; i < count; ++i, q += 8) {
-        const int a = (int)l16(q), b = (int)l16(q + 2), c = (int)l16(q + 4);
-        if (a >= t->g.np || b >= t->g.np || c >= t->g.np) continue;
-        t->g.t[t->g.nt * 3] = a, t->g.t[t->g.nt * 3 + 1] = b, t->g.t[t->g.nt++ * 3 + 2] = c;
+        const int c[3] = {(int)l16(q), (int)l16(q + 2), (int)l16(q + 4)};
+        const int was = t->g.nt;
+        if (!grow_face(&t->g, c, 3, 0xC0C0C0)) return 0;
+        t->faces[i] = t->g.nt > was ? was + 1 : 0;
       }
-      if (!tds_read(q, e, t, depth + 1)) return 0;
-    } else if (id == 0x4130) {
-      int i;
+      i = tds_read(q, e, t, depth + 1);
+      mem_put(t->faces), t->faces = 0;
+      if (!i) return 0;
+    } else if (id == 0x4130 && t->faces) { /* a material, and the faces that have it */
+      int i, k, len = 0, count;
+      while (q + len < e && q[len]) ++len;
+      if (e - q < len + 3) goto next;
+      count = MIN((int)l16(q + len + 1), (int)((e - q - len - 3) / 2));
       for (i = 0; i < nkds; ++i) {
-        int k = 0;
-        while (q + k < e && q[k] && k < 31 && q[k] == (u8)kds[i].name[k]) ++k;
-        if (q + k < e && (k == 31 || (!q[k] && !kds[i].name[k]))) t->rgb = kds[i].rgb;
+        for (k = 0; k < 31 && k < len && q[k] == (u8)kds[i].name[k]; ++k) {}
+        if (k < 31 && (k < len || kds[i].name[k])) continue;
+        for (k = 0; k < count; ++k) {
+          const int f = (int)l16(q + len + 3 + k * 2);
+          if (f < t->nfaces && t->faces[f]) t->g.c[t->faces[f] - 1] = kds[i].rgb;
+        }
+        break;
       }
     }
+  next:
     p += n;
   }
   return 1;
 }
 
 const char *model_load(const char *name) {
-  int n, i, at = 0, text_ = 1;
+  int n, i, text_ = 1;
   u8 *d = file_read(name, &n);
   struct Obj *level;
   const char *e = 0;
   char b[24];
   if (!d) return "The file cannot be read.";
-  for (i = 0; name[i]; ++i)
-    if (name[i] == '/' || name[i] == ':') at = i + 1;
-  for (i = 0; i < 23 && name[at + i] && name[at + i] != '.'; ++i) b[i] = name[at + i];
-  b[i] = 0;
+  name_of(b, name);
   level = obj_new(T_LEVEL, b);
   if (!level) return mem_put(d), no_memory;
   for (i = 0; i < n && i < 512; ++i) text_ &= d[i] >= 9 && d[i] != 127;
   if (n > 6 && d[0] == 'M' && d[1] == 'M') {
-    struct Tds t = {0, {0}, {0, 0, 0, 0, 0, 0}, 0};
+    struct Tds t = {0, {0}, {0}, 0, 0};
     t.level = level;
     nkds = 0;
     if (!tds_read(d, d + n, &t, 0)) e = no_memory;
-    mem_put(t.g.p), mem_put(t.g.t), mem_put(kds);
+    grow_free(&t.g), mem_put(t.faces), mem_put(kds);
     kds = 0, rkds = nkds = 0;
-  } else if (text_ && n) e = obj_read(name, (const char *)d, (const char *)d + n, level);
-  else e = "This is no scene, OBJ or 3DS file.";
+  } else {
+    e = form_read(name, d, n, level);
+    if (e == not_mine && text_ && n) e = obj_read(name, (const char *)d, (const char *)d + n, level);
+  }
   mem_put(d);
-  if (!e && !level->sub) e = "There are no surfaces in it.";
+  if (!e && !level->sub) e = text_ ? not_mine : "There are no surfaces in it.";
   if (e) {
     obj_free(level);
     return e;
@@ -505,7 +497,7 @@ const char *model_load(const char *name) {
 
 /* ---- to other programs: all as triangles, the way it is now ---- */
 
-static void out_str(struct Out *o, const char *s) {
+void out_str(struct Out *o, const char *s) {
   const int n = str_len(s);
   if (!grow(o, (u32)n)) return;
   copy_mem(o->p + o->n, s, (u32)n);

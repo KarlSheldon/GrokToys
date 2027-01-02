@@ -359,7 +359,7 @@ static const char *reel_make(int kind, int depth) {
   const char *e;
   frame_keep();
   e = frames_reel(&reel, 0, nframes - 1, kind, depth, all, 0);
-  if (!e) reel.rate = fps3, reel.id = mode_now.id;
+  if (!e) reel.rate = fps3, reel.id = mode_now.id, reel_sound(&reel, &SND, 0);
   return e;
 }
 static void play_anim(void) {
@@ -377,6 +377,7 @@ static void play_anim(void) {
   if (!e) {
     p.how = ROUND, p.step = 1, p.rate = fps3, p.colours = &C;
     reel.rate = fps3;
+    reel_sound(&reel, &SND, 0);
     sys_pointer(PTR_NONE);
     clear_screen();
     end = reel_play(&reel, &p);

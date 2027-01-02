@@ -5,6 +5,7 @@
 #define NMHD 0x4E4D4844u
 #define INDX 0x494E4458u
 #define RECS 0x52454353u
+#define SOND 0x534F4E44u
 #define FORM 0x464F524Du
 
 /* ---- the changes ---- */
@@ -112,7 +113,7 @@ static void apply(const struct Reel *r, const u32 *d, u8 *const *plane, u32 stri
 }
 
 /* Whether the changes stay inside of the planes. */
-static int sound(const struct Reel *r, const u8 *d, u32 n) {
+static int valid(const struct Reel *r, const u8 *d, u32 n) {
   const u8 *const end = d + n;
   int k;
   if (n & 3) return 0;
@@ -349,6 +350,7 @@ void reel_free(struct Reel *r) {
   for (i = 0; i < 3; ++i) mem_put(r->buf[i]);
   for (i = 0; i < 2; ++i) mem_put(r->data[i]);
   mem_put(r->out.p);
+  mem_put(r->pcm);
   if (r->file) f_close(r->file);
   zeros_free();
   *r = none;
@@ -380,7 +382,7 @@ static const u32 *data_of(struct Reel *r, int i) {
   if (!r->data[k] && !(r->data[k] = mem_get(r->most + 16))) return 0;
   r->held[k] = -1;
   if (c->s.bytes) store_take(&c->s, 0, r->data[k], c->bytes);
-  else if (!r->file || !f_seek(r->file, (int)c->at) || f_read(r->file, r->data[k], (int)c->bytes) != (int)c->bytes || !sound(r, r->data[k], c->bytes)) return 0;
+  else if (!r->file || !f_seek(r->file, (int)c->at) || f_read(r->file, r->data[k], (int)c->bytes) != (int)c->bytes || !valid(r, r->data[k], c->bytes)) return 0;
   r->held[k] = i;
   return (const u32 *)(void *)r->data[k];
 }
@@ -415,6 +417,26 @@ int reel_to(struct Reel *r, u8 *const *plane, u32 stride, int rows, int longs, i
   return 1;
 }
 
+/* ---- sound ---- */
+
+static int hold_samples(int hold, int rate) { return hold > 0 ? hold * SOUND_RATE / 60 : SOUND_RATE / CLAMP(rate, 1, 60); }
+int reel_samples(const struct Reel *r, int f) {
+  int i, n = 0;
+  for (i = 0; i < f; ++i) n += hold_samples(r->rec[i].hold, r->rate);
+  return n;
+}
+int frame_samples(int f, int rate) {
+  int i, n = 0;
+  for (i = 0; i < f; ++i) n += hold_samples(i < nframes && frames[i].delay > 1 ? frames[i].delay : 0, rate);
+  return n;
+}
+void reel_sound(struct Reel *r, struct Sound *s, int from) {
+  const int n = reel_samples(r, r->n);
+  mem_put(r->pcm);
+  r->pcm = n > 0 ? sound_fit(s, frame_samples(from, r->rate), n, frame_samples(MAX(s->start, 1) - 1, r->rate)) : 0;
+  r->npcm = r->pcm ? n : 0;
+}
+
 /* ---- files ---- */
 
 int is_reel(const u8 *d, int n) { return n >= 12 && r32(d) == FORM && r32(d + 8) == NYXM; }
@@ -431,7 +453,7 @@ const char *reel_save(struct Reel *r, const char *name) {
     total += more;
   }
   at = 12 + 8 + 44 + 8 + (u32)n * 12 + 8;
-  w32(&o, FORM), w32(&o, at - 8 + total), w32(&o, NYXM);
+  w32(&o, FORM), w32(&o, at - 8 + total + (r->pcm ? 16 + (u32)r->npcm * 4 : 0)), w32(&o, NYXM);
   w32(&o, NMHD), w32(&o, 44);
   w16(&o, 1), w16(&o, (u32)r->kind), w16(&o, (u32)r->depth), w16(&o, (u32)r->w), w16(&o, (u32)r->h), w16(&o, (u32)r->planes);
   w16(&o, r->stride), w16(&o, (u32)r->rows), w16(&o, (u32)r->ax), w16(&o, (u32)r->ay), w16(&o, (u32)r->sw), w16(&o, (u32)r->sh);
@@ -459,6 +481,15 @@ const char *reel_save(struct Reel *r, const char *name) {
     else if (f_write(f, o.p, (int)o.n) != (int)o.n || f_write(f, d, (int)c->bytes) != (int)c->bytes) e = "The disk is full.";
     o.n = 0;
     if (!e && progress && !progress("Saving", i + 1, n)) e = "Stopped. Nothing has been saved.";
+  }
+  if (r->pcm && !e) { /* the samples as the 68000 has them: the high byte first */
+    w32(&o, SOND), w32(&o, 8 + (u32)r->npcm * 4), w32(&o, SOUND_RATE), w32(&o, (u32)r->npcm);
+    for (i = 0; i < r->npcm && !e; i = k) {
+      for (k = i; k < MIN(r->npcm, i + 8192); ++k) w16(&o, (u32)r->pcm[k * 2]), w16(&o, (u32)r->pcm[k * 2 + 1]);
+      if (o.bad) e = no_memory;
+      else if (f_write(f, o.p, (int)o.n) != (int)o.n) e = "The disk is full.";
+      o.n = 0;
+    }
   }
   if (f) f_close(f);
   if (f && e) f_delete(name);
@@ -532,11 +563,28 @@ const char *reel_load(struct Reel *r, const char *name) {
         for (k = 0; k < 256; ++k) c->pal[k] = r32((u8 *)&c->pal[k]) & RGB_MASK;
     }
     if (e) break;
-    if (f_read(r->file, z, (int)c->bytes) != (int)c->bytes || !sound(r, z, c->bytes)) e = bad;
+    if (f_read(r->file, z, (int)c->bytes) != (int)c->bytes || !valid(r, z, c->bytes)) e = bad;
     else if (full || reel_disk || !record_keep(c, z, c->bytes)) full = 1;
     if (!e && progress && !progress("Loading", i + 1, m)) e = "Stopped.";
   }
   if (!e && !r->rec[0].pal && !KIND_IS_RGB(r->kind)) e = bad;
+  if (!e) { /* after the changes */
+    u32 at = 72 + (u32)m * 12;
+    while (at + 16 <= (u32)size) {
+      u32 len;
+      f_seek(r->file, (int)at);
+      if (f_read(r->file, h, 16) != 16) break;
+      len = r32(h + 4);
+      if (r32(h) == SOND && len >= 8 && len <= (u32)size - at - 8 && r32(h + 12) <= (len - 8) / 4 && r32(h + 12) && r32(h + 8) == SOUND_RATE) {
+        r->npcm = (int)r32(h + 12);
+        if (!(r->pcm = mem_get((u32)r->npcm * 4)) || f_read(r->file, r->pcm, r->npcm * 4) != r->npcm * 4) mem_put(r->pcm), r->pcm = 0, r->npcm = 0; /* then without it */
+        for (i = 0; i < r->npcm * 2; ++i) r->pcm[i] = (s16)r16((u8 *)&r->pcm[i]);
+        break;
+      }
+      if (len > (u32)size - at - 8) break;
+      at += 8 + len + (len & 1);
+    }
+  }
   mem_put(z);
   mem_put(index);
   if (e) reel_free(r);
@@ -933,12 +981,32 @@ static void reveal(struct Show *s, int f) {
   s->front ^= 1;
 }
 
+/* The sound goes along with the frames, also faster, slower and backwards. When it has come too far apart it begins anew. */
+static void tune(const struct Reel *r, const struct Playing *p, const u32 *when, int f) {
+  const int step = (p->step < 0 ? -1 : 1) * (CLAMP(p->rate * 256 / MAX(r->rate, 1), 32, 2048) << 8);
+  int want, apart;
+  if (!r->pcm || !when) return;
+  if (p->paused || r->n < 2) {
+    feed_stop();
+    return;
+  }
+  want = (int)when[p->step < 0 ? f + 1 : f];
+  apart = ABS(feed_place() - want);
+  if (p->how == ROUND) apart = MIN(apart, r->npcm - apart);
+  if (feed_place() < 0 || feed_step() != step || apart > SOUND_RATE / 5) feed_start(r->pcm, r->npcm, want, step, p->how == ROUND);
+  feed();
+}
+
 int reel_play(struct Reel *r, struct Playing *p) {
   struct Show s;
   const int n = r->n, hz = sys_hz();
   int f = CLAMP(p->at, 0, n - 1), stop = 0, first = 1, result = 0, loops = p->loops, redraw = 0, count = 0, speed = 0;
-  u32 next, part = 0, since, begun;
+  u32 next, part = 0, since, begun, *when = r->pcm ? mem_get((u32)(n + 1) * 4) : 0;
+  if (when)
+    for (f = 0; f < n; ++f) when[f + 1] = when[f] + (u32)hold_samples(r->rec[f].hold, r->rate);
+  f = CLAMP(p->at, 0, n - 1);
   if (!show_start(&s, r)) {
+    mem_put(when);
     show_end(&s);
     return -1;
   }
@@ -963,8 +1031,9 @@ int reel_play(struct Reel *r, struct Playing *p) {
       meter(&s, t);
     }
     if (!first && !redraw)
-      while ((int)(sys_ticks() - next) < -1) sys_frame(), cycle(&s, p, begun);
+      while ((int)(sys_ticks() - next) < -1) sys_frame(), feed(), cycle(&s, p, begun);
     reveal(&s, f);
+    tune(r, p, when, f);
     p->at = f;
     redraw = 0;
     ++count;
@@ -1040,16 +1109,19 @@ int reel_play(struct Reel *r, struct Playing *p) {
       }
       if (stop || moved || !p->paused) break;
       sys_frame();
+      feed();
       cycle(&s, p, begun);
       if (p->seconds && (int)(sys_ticks() - begun) > p->seconds * hz) break;
     }
     if (p->seconds && (int)(sys_ticks() - begun) > p->seconds * hz) break;
     if (go < 0) { /* the last one stays as long as the others */
-      while ((int)(sys_ticks() - next) < 0) sys_frame();
+      while ((int)(sys_ticks() - next) < 0) sys_frame(), feed();
       break;
     }
     f = go;
   }
+  feed_end();
+  mem_put(when);
   show_end(&s);
   sys_double(0);
   return result;

@@ -908,11 +908,11 @@ static void end_outline(void) { /* the right button, or Return */
 /* ---- commands ---- */
 
 enum {
-  C_NEW = 1, C_OPEN, C_INSERT, C_SAVE, C_SAVE_AS, C_OBJ, C_DXF, C_ABOUT, C_QUIT,
+  C_NEW = 1, C_OPEN, C_INSERT, C_SAVE, C_SAVE_AS, C_EXPORT, C_EXPORT_LAST = C_EXPORT + NFORMS3, C_ABOUT, C_QUIT,
   C_UNDO, C_REDO, C_COPY, C_PASTE, C_DUP, C_DELETE, C_ALL, C_NONE, C_INVERT, C_GROUP, C_UNGROUP, C_AND, C_SUB, C_INFO, C_PLACE, C_POINTS, C_IN, C_OUT, C_INTO,
   C_LATHE, C_SWEEP, C_SKIN, C_EXTRUDE, C_LAND, C_TREE, C_NUMBERS, C_NEW_RGB, C_FRAME,
   C_FINER, C_CURVES, C_TRIS, C_THROUGH, C_ROUND, C_CLOSE, C_COPYMODE, C_PIV0, C_PIV1, C_PIV2, C_TO_CURSOR, C_CURSOR, C_REVERSE, C_COLOUR, C_SPLIT,
-  C_TIME, C_PLAY, C_AUTO, C_KEY, C_KEY_DEL, C_KEYS, C_ME, C_ME_LAST = C_ME + NMETHODS,
+  C_TIME, C_SOUND, C_PLAY, C_AUTO, C_KEY, C_KEY_DEL, C_KEYS, C_ME, C_ME_LAST = C_ME + NMETHODS,
   C_MATS, C_MAPALL, C_MAPFLAT, C_MAPTUBE, C_MAPBALL, C_MAPDISC, C_MAT_COLOUR,
   C_FOUR, C_FIT, C_FITSEL, C_IN2, C_OUT2, C_GRID, C_GRIDSET, C_SNAP, C_SOLID, C_TOOLS, C_LIST, C_TIMEBAR, C_BAR_BOTH, C_BAR_ICONS, C_BAR_TEXT, C_DESIGN, C_VIEW, C_VIEW_LAST = C_VIEW + NVIEWS, C_CAM_HERE,
   C_RENDER, C_EFFECTS, C_BACK, C_PIC, C_PIC_LAST = C_PIC + PIC_DISPLAY + 1,
@@ -920,7 +920,7 @@ enum {
 };
 static int solid_now, view_now; /* for the ticks in the menu */
 #define TOOLI(n, t) {n, 0, C_TOOL + t, &tool, t, 0}
-static const struct Item m_export[] = {{"Wavefront OBJ...", 0, C_OBJ, 0, 0, 0}, {"AutoCAD DXF...", 0, C_DXF, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
+static struct Item m_export[NFORMS3 + 1]; /* from forms3 */
 static const struct Item m_project[] = {{"New", 0, C_NEW, 0, 0, 0}, {"Open...", "o", C_OPEN, 0, 0, 0}, {"Insert or import...", "i", C_INSERT, 0, 0, 0}, {"Save", "s", C_SAVE, 0, 0, 0}, {"Save as...", "S", C_SAVE_AS, 0, 0, 0},
                                         {"Export", 0, 0, 0, 0, m_export}, {"Design display...", "F8", C_DESIGN, 0, 0, 0}, {"About...", 0, C_ABOUT, 0, 0, 0}, {"Quit", "Q", C_QUIT, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
 static const struct Item m_group[] = {{"Group", "g", C_GROUP, 0, 0, 0}, {"Ungroup", "G", C_UNGROUP, 0, 0, 0}, {"What all share", 0, C_AND, 0, 0, 0}, {"First minus the rest", 0, C_SUB, 0, 0, 0}, {"Go into the group", "Tab", C_IN, 0, 0, 0}, {"Out of it", "<-", C_OUT, 0, 0, 0}, {"Put into current level", 0, C_INTO, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
@@ -937,7 +937,7 @@ static const struct Item m_change[] = {{"Tools", 0, 0, 0, 0, m_edits}, {"Shape",
                                        TOOLI("Set the cursor", TL_CURSOR), {"Cursor by numbers...", 0, C_CURSOR, 0, 0, 0}, {"Move to the cursor", 0, C_TO_CURSOR, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
 static const struct Item m_methods[] = {{"Keyframes", 0, C_ME + ME_KEYS, 0, 0, 0}, {"Path: along a curve", 0, C_ME + ME_PATH, 0, 0, 0}, {"Rotation: about an axis", 0, C_ME + ME_TURN, 0, 0, 0}, {"Morph: into others", 0, C_ME + ME_MORPH, 0, 0, 0}, {"Skeleton", 0, C_ME + ME_BONES, 0, 0, 0},
                                         {"Shrink onto another", 0, C_ME + ME_SHRINK, 0, 0, 0}, {"Stand on a surface", 0, C_ME + ME_GROUND, 0, 0, 0}, {"Time of its own", 0, C_ME + ME_TIME, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
-static const struct Item m_motion[] = {{"Play", ">", C_PLAY, 0, 0, 0}, {"Animate the selection", 0, 0, 0, 0, m_methods}, {"Key for this frame", "k", C_KEY, 0, 0, 0}, {"Delete this key", 0, C_KEY_DEL, 0, 0, 0}, {"Keys...", 0, C_KEYS, 0, 0, 0}, {"Changes make keys", 0, C_AUTO, &auto_key, 1, 0}, {"Frames and speed...", "t", C_TIME, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
+static const struct Item m_motion[] = {{"Play", ">", C_PLAY, 0, 0, 0}, {"Animate the selection", 0, 0, 0, 0, m_methods}, {"Key for this frame", "k", C_KEY, 0, 0, 0}, {"Delete this key", 0, C_KEY_DEL, 0, 0, 0}, {"Keys...", 0, C_KEYS, 0, 0, 0}, {"Changes make keys", 0, C_AUTO, &auto_key, 1, 0}, {"Frames and speed...", "t", C_TIME, 0, 0, 0}, {"Sound...", 0, C_SOUND, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
 static const struct Item m_material[] = {{"Materials...", "m", C_MATS, 0, 0, 0}, {"Lay on all over", 0, C_MAPALL, 0, 0, 0}, {"Lay on flat", 0, C_MAPFLAT, 0, 0, 0}, {"Around a tube", 0, C_MAPTUBE, 0, 0, 0}, {"Around a ball", 0, C_MAPBALL, 0, 0, 0}, {"As a disc", 0, C_MAPDISC, 0, 0, 0}, {"Colour of the objects...", "C", C_COLOUR, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
 static const struct Item m_look[] = {{"Top", "1", C_VIEW + VW_TOP, &view_now, VW_TOP, 0}, {"Front", "2", C_VIEW + VW_FRONT, &view_now, VW_FRONT, 0}, {"Right", "3", C_VIEW + VW_RIGHT, &view_now, VW_RIGHT, 0}, {"Free", "4", C_VIEW + VW_FREE, &view_now, VW_FREE, 0}, {"Camera", "5", C_VIEW + VW_CAMERA, &view_now, VW_CAMERA, 0}, {0, 0, 0, 0, 0, 0}};
 static const struct Item m_bar[] = {{"Icons and text", 0, C_BAR_BOTH, &bar_style, BAR_BOTH, 0}, {"Icons only", 0, C_BAR_ICONS, &bar_style, BAR_ICONS, 0}, {"Text only", 0, C_BAR_TEXT, &bar_style, BAR_TEXT, 0}, {0, 0, 0, 0, 0, 0}};
@@ -1258,11 +1258,14 @@ static void time_set(float f) {
 static void play3(void) { /* in the active window, as fast as it goes, but not faster than it should */
   struct Ev e;
   const float was = now3;
-  const u32 began = sys_ticks();
-  const int keep = four;
+  u32 began;
+  const int keep = four, n = frame_samples(frames3, fps3);
+  s16 *const pcm = sound_fit(&SND, 0, n, frame_samples(MAX(SND.start, 1) - 1, fps3));
   int stop = 0;
   say("Any key stops.");
   sys_pointer(PTR_ARROW);
+  feed_start(pcm, n, 0, 65536, 1);
+  began = sys_ticks();
   while (!stop) {
     float f = (float)((sys_ticks() - began) * (u32)fps3 / 50);
     now3 = f - (float)whole(f / (float)MAX(frames3, 1)) * (float)MAX(frames3, 1);
@@ -1273,8 +1276,11 @@ static void play3(void) { /* in the active window, as fast as it goes, but not f
     while (sys_event(&e, 0))
       if (e.type == EV_KEY || e.type == EV_DOWN) stop = 1;
       else if (e.type == EV_NONE) break;
+    feed();
     if (!stop) sys_frame();
   }
+  feed_end();
+  mem_put(pcm);
   four = keep;
   if (e.type == EV_KEY && e.key == KEY_ESC) now3 = was;
   now3 = (float)(int)now3;
@@ -1283,23 +1289,45 @@ static void play3(void) { /* in the active window, as fast as it goes, but not f
   hint();
 }
 
-static void open_scene(const char *name) {
+static void new_scene(void) {
+  scene_new(), mats_default(), tex_drop(), defaults3(), undo_forget();
+  sound_drop(&SND);
+  *scene_name = 0, now3 = 0, frames3 = 50, fps3 = 25, cur = v3(0, 0, 0), here = world;
+  unsaved_at = scene_changed;
+  views_default();
+}
+static const char *open_scene(const char *name) {
   const char *e;
+  int i;
   sys_pointer(PTR_BUSY);
-  e = scene_load(name, 0);
-  if (!e) {
-    str_add(scene_name, name);
+  i = f_open(name, 0);
+  if (!i) return "The file cannot be read.";
+  f_close(i);
+  if (!is_scene(name)) { /* a model of another program: a new scene with it, which has no name yet, so that Save does not replace the model */
+    new_scene();
+    e = scene_load(name, 1);
+    undo_forget();
+  } else if (!(e = scene_load(name, 0))) {
+    *scene_name = 0, str_add(scene_name, name);
     undo_forget();
     unsaved_at = scene_changed;
-    for (here = world; here != world;) {}
   }
+  here = world;
   scene_eval(now3);
-  {
-    int i;
-    for (i = 0; i < 4; ++i) view_fit(&views[i], 0);
-  }
+  for (i = 0; i < 4; ++i) view_fit(&views[i], 0);
   draw_all();
-  tell(e);
+  return e;
+}
+static void export_as(const struct Form3 *f) { /* the name of the scene with the other ending is offered */
+  static char name[PATH];
+  char title[40];
+  if (!*name) str_add(name, scene_name), name_ending(name, f->ending);
+  *title = 0, str_add(title, "Export as "), str_add(title, f->name);
+  if (!ui_file(title, "Save", name, 0, f->ending)) return;
+  sys_pointer(PTR_BUSY);
+  say("Writing...");
+  tell(f->save(name));
+  hint();
 }
 static void save_scene(int ask) {
   const char *e;
@@ -1327,6 +1355,10 @@ static void command(int c) {
     views_draw();
     return;
   }
+  if (c >= C_EXPORT && c < C_EXPORT_LAST) {
+    export_as(&forms3[c - C_EXPORT]);
+    return;
+  }
   if (c >= C_ME && c < C_ME_LAST) {
     animate_picked(c - C_ME);
     return;
@@ -1334,23 +1366,20 @@ static void command(int c) {
   switch (c) {
     case C_NEW:
       if (!may_lose()) break;
-      scene_new(), mats_default(), tex_drop(), defaults3(), undo_forget();
-      *scene_name = 0, now3 = 0, frames3 = 50, fps3 = 25, cur = v3(0, 0, 0);
-      unsaved_at = scene_changed;
-      views_default();
+      new_scene();
       scene_eval(0), draw_all();
       break;
     case C_OPEN: {
       static char name[PATH];
       if (!may_lose()) break;
       str_add(name, scene_name);
-      if (ui_file("Open a Scene", "Open", name, 1, 0)) open_scene(name);
+      if (ui_file("Open a Scene or Model", "Open", name, 1, 0)) tell(open_scene(name));
       break;
     }
     case C_INSERT: {
       static char name[PATH];
       const char *e;
-      if (!ui_file("Insert a Scene, OBJ or 3DS", "Insert", name, 1, 0)) break;
+      if (!ui_file("Insert a Scene or Model", "Insert", name, 1, 0)) break;
       sys_pointer(PTR_BUSY);
       undo_mark();
       if ((e = scene_load(name, 1)) != 0) undo3(0);
@@ -1360,14 +1389,6 @@ static void command(int c) {
     }
     case C_SAVE:
     case C_SAVE_AS: save_scene(c == C_SAVE_AS); break;
-    case C_OBJ:
-    case C_DXF: {
-      static char name[PATH];
-      if (!ui_file(c == C_OBJ ? "Export as OBJ" : "Export as DXF", "Save", name, 0, c == C_OBJ ? ".obj" : ".dxf")) break;
-      sys_pointer(PTR_BUSY);
-      tell(c == C_OBJ ? obj_save(name) : dxf_save(name));
-      break;
-    }
     case C_ABOUT: req_about3(); break;
     case C_QUIT: quit = may_lose(); break;
     case C_UNDO:
@@ -1519,6 +1540,9 @@ static void command(int c) {
     }
     case C_TIME:
       if (req_time()) refresh_all();
+      break;
+    case C_SOUND:
+      if (req_sound(&SND, frames3, fps3)) ++scene_changed;
       break;
     case C_PLAY: play3(); break;
     case C_AUTO: auto_key = !auto_key, say(auto_key ? "Changes of animated things make keys." : "Changes do not make keys."); break;
@@ -1922,6 +1946,11 @@ void app_run(const char *file) {
     out_w = i >= 0 ? CLAMP(pr.w[1], 320, MAX(m->ow, m->w)) : m->w, out_h = i >= 0 ? CLAMP(pr.h[1], 200, MAX(m->oh, m->h)) : m->h, out_depth = i >= 0 ? CLAMP(pr.depth[1], 1, m->depth) : m->depth;
   }
   if (have) four = pr.four != 0, grid_on = pr.grid != 0, snap_on = pr.snap != 0, bar_choice = CLAMP(pr.bar, BAR_AUTO, BAR_TEXT), grid_size = pr.size > 0 && pr.size < 1e5f ? pr.size : 1;
+  for (i = 0; i < NFORMS3; ++i) {
+    static char text[NFORMS3][20];
+    str_add(str_add(text[i], forms3[i].name), "...");
+    m_export[i].name = text[i], m_export[i].cmd = C_EXPORT + i;
+  }
   tools_on = 1, list_on = D.w >= 600, time_on = 1;
   tool = npt = phase2 = pressed = 0, active = 1, pmode = 0;
   scene_new(), mats_default(), defaults3(), views_default();
@@ -1934,7 +1963,7 @@ void app_run(const char *file) {
   sys_pointer(PTR_CROSS);
   if (file && *file) {
     char name[PATH];
-    if (str_len(file) < PATH) str_add(name, file), open_scene(name);
+    if (str_len(file) < PATH) str_add(name, file), tell(open_scene(name));
   }
   while (!quit) {
     flush();
@@ -1966,6 +1995,7 @@ void app_run(const char *file) {
   for (i = 0; i < nmats; ++i) mats[i].tex = -1, *mats[i].file = 0;
   tex_drop();
   picture_free();
+  sound_drop(&SND);
   enc_close();
   sys_close();
 }

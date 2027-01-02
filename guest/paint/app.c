@@ -15,7 +15,7 @@ enum {
   C_BFLIPX, C_BFLIPY, C_OUTLINE, C_TRIM, C_ROT90, C_ROTATE, C_SHEAR, C_BENDH, C_BENDV, C_HANDLE, C_PLACE, C_SOLID, C_BTRANS, C_BG_FG, C_BG_X_FG,
   C_BREMAP, C_BPAL, C_FRAME_ONLY, C_BFREE, C_PATTERN,
   C_MODE, /* and the next ones */
-  C_ALOAD = C_MODE + NMODES, C_ASAVE, C_AAPPEND, C_MOVE, C_CAMERA, C_ABLOAD, C_ABSAVE, C_ABPICK, C_ABSET, C_ABUSE, C_ABFREE, C_ADD, C_ADDN, C_COPYF, C_DELF, C_DELR, C_DELALL, C_TURNF,
+  C_ALOAD = C_MODE + NMODES, C_ASAVE, C_SOUND, C_AAPPEND, C_MOVE, C_CAMERA, C_ABLOAD, C_ABSAVE, C_ABPICK, C_ABSET, C_ABUSE, C_ABFREE, C_ADD, C_ADDN, C_COPYF, C_DELF, C_DELR, C_DELALL, C_TURNF,
   C_SETF, C_ASET, C_PANEL, C_GOTO, C_AGAIN, C_PLAY, C_ONCE, C_PING, C_BACK, C_ONCE_B, C_PREV, C_NEXT, C_FIRST, C_LAST, C_PREVC, C_NEXTC, C_MARK_S, C_MARK_E, C_OWN_PAL, C_ONE_PAL, C_PAL_TO, C_DELAY,
   C_MIXER, C_RANGES, C_CYCLE, C_PRESTORE, C_PDEFAULT, C_PLOAD, C_PSAVE, C_ARRANGE, C_TRUE, C_RECOMPUTE, C_XCHG, C_RANGE_REV,
   C_STENCIL, C_REMAKE, C_LOCKFG, C_SREVERSE, C_STENCIL_ON, C_SSHOW, C_SPAINT, C_SFREE, C_SLOAD, C_SSAVE, C_LIGHT, C_LIGHT_ON, C_FIX, C_UNFIX, C_EFFECTS,
@@ -315,7 +315,7 @@ static const struct Item m_frames[] = {I("How Many...", 0, C_SETF), I("Add One",
                                        I("Delete Some...", 0, C_DELR), I("Delete Others", 0, C_DELALL), I("Turn Round...", 0, C_TURNF), S("Palettes", m_fpal), I("Speed...", 0, C_DELAY), END};
 static const struct Item m_play[] = {I("Play", "4", C_PLAY), I("Once", "5", C_ONCE), I("Ping-Pong", "6", C_PING), I("Backwards", "$", C_BACK), I("Once Back", "%", C_ONCE_B), I("Settings...", 0, C_ASET), END};
 static const struct Item m_key[] = {I("Start Here", 0, C_MARK_S), I("End Here", 0, C_MARK_E), END};
-static const struct Item m_anim[] = {I("Load...", 0, C_ALOAD), I("Append...", 0, C_AAPPEND), I("Save...", 0, C_ASAVE), I("Move...", "M", C_MOVE), S("Key Positions", m_key), I("Camera...", "N", C_CAMERA),
+static const struct Item m_anim[] = {I("Load...", 0, C_ALOAD), I("Append...", 0, C_AAPPEND), I("Save...", 0, C_ASAVE), I("Sound...", 0, C_SOUND), I("Move...", "M", C_MOVE), S("Key Positions", m_key), I("Camera...", "N", C_CAMERA),
                                      S("Anim Brush", m_abrush), S("Frames", m_frames), S("Play", m_play), I("Go To...", "3", C_GOTO), I("Go There Again", "#", C_AGAIN), V("Control Panel", "@a", C_PANEL, &panel_on, 1),
                                      V("Light Table", "l", C_LIGHT_ON, &L.on, 1), I("Light Setup...", "^l", C_LIGHT), END};
 static const struct Item m_colour[] = {I("Mixer...", "p", C_MIXER), I("Ranges...", "^r", C_RANGES), V("Cycle", "Tab", C_CYCLE, &cycling, 1), I("Arrange...", "P", C_ARRANGE), I("Restore", 0, C_PRESTORE),
@@ -1462,6 +1462,11 @@ static void load_anim(const char *name, int append) {
   if (kind == NYX_ANIM) {
     const int rate = r.rate;
     e = reel_frames(&r, append);
+    if (!append) { /* its sound becomes ours */
+      sound_drop(&SND);
+      SND.pcm = r.pcm, SND.n = r.npcm, SND.all = 1;
+      r.pcm = 0;
+    }
     reel_free(&r);
     if (!append) play_rate = rate;
   } else e = anim_load(name, append);
@@ -1580,6 +1585,7 @@ static void save_anim(void) {
     if (!e) {
       r.rate = play_rate;
       r.id = mode_now.id;
+      reel_sound(&r, &SND, from - 1);
       e = reel_save(&r, anim_name);
       reel_free(&r);
     }
@@ -1634,6 +1640,7 @@ static void play(int how, int back) { /* ROUND, ONCE or PINGPONG */
   }
   reel = now;
   reel.rate = play_rate;
+  reel_sound(&reel, &SND, from);
   while (planes < 10 && D.plane[planes]) ++planes;
   kept = store_new(&keep, size * (u32)planes); /* what the display shows now */
   for (k = 0; k < planes && kept; ++k) store_put(&keep, (u32)k * size, D.plane[k], size);
@@ -2203,6 +2210,10 @@ static void command(int c) {
     case C_ALOAD:
     case C_AAPPEND: if (load_name(c == C_ALOAD ? "Load Animation" : "Append Animation", anim_name)) load_anim(anim_name, c == C_AAPPEND); break;
     case C_ASAVE: save_anim(); break;
+    case C_SOUND:
+      if (nframes < 2 && !HAS_SOUND(&SND)) ui_tell("The sound goes along with an animation:\nmake or load one first.");
+      else req_sound(&SND, nframes, play_rate);
+      break;
     case C_MOVE: do_move(0); break;
     case C_CAMERA: do_move(1); break;
     case C_MARK_S:
@@ -3151,6 +3162,7 @@ void app_run(const char *file) {
     refresh();
   }
   reel_free(&reel);
+  sound_drop(&SND);
   tool_end();
   frames_reset();
   cels_free();

@@ -905,6 +905,213 @@ static void anims(void) { /* IFF ANIM: what the player shows is what the program
   }
 }
 
+/* ---- sound ---- */
+
+extern s16 *heard;
+extern int nheard, audio_trouble;
+
+static void file_write(const char *name, const void *p, int n) {
+  FILE *const f = fopen(name, "wb");
+  fwrite(p, 1, (size_t)n, f);
+  fclose(f);
+}
+static void out_id(struct Out *o, const char *id) { w32(o, r32((const u8 *)id)); }
+static void out_le(struct Out *o, u32 v, int n) { for (; n-- > 0; v >>= 8) w8(o, v & 255); }
+static int tone(int i) { return i / 25 % 2 ? -12000 : 12000; } /* 441 Hz, as a square */
+static u32 crossings(const s16 *p, int n) {
+  int i;
+  u32 k = 0;
+  for (i = 1; i < n; ++i) k += (p[i * 2] >= 0) != (p[i * 2 - 2] >= 0);
+  return k;
+}
+static void sound_file(struct Out *o, int kind) { /* a second of it, left; nothing or half of it on the right */
+  const int n = 22000;
+  u32 form, at;
+  int i;
+  o->n = 0;
+  if (kind < 4) { /* 8SVX, mono and stereo; 16SV; AIFF */
+    out_id(o, "FORM"), w32(o, 0), form = o->n, out_id(o, kind < 2 ? "8SVX" : kind == 2 ? "16SV" : "AIFF");
+    if (kind < 3) {
+      out_id(o, "VHDR"), w32(o, 20), w32(o, (u32)n), w32(o, 0), w32(o, 0), w16(o, 22050), w8(o, 1), w8(o, 0), w32(o, 65536);
+      if (kind == 1) out_id(o, "CHAN"), w32(o, 4), w32(o, 6);
+      out_id(o, "BODY"), w32(o, 0), at = o->n;
+      for (i = 0; i < n * (kind == 1 ? 2 : 1); ++i) kind == 2 ? w16(o, (u32)tone(i)) : w8(o, (u32)(tone(i % n) >> (i < n ? 8 : 9)));
+    } else {
+      out_id(o, "COMM"), w32(o, 18), w16(o, 1), w32(o, (u32)n), w16(o, 16), w16(o, 0x400D), w32(o, 0xAC440000u), w32(o, 0); /* 22050 in ten bytes */
+      out_id(o, "SSND"), w32(o, 0), at = o->n, w32(o, 0), w32(o, 0);
+      for (i = 0; i < n; ++i) w16(o, (u32)tone(i));
+    }
+    patch32(o, at - 4, o->n - at), patch32(o, form - 4, o->n - form);
+  } else { /* WAV: 8, 16, 24 bits */
+    const int bits = (kind - 3) * 8;
+    out_id(o, "RIFF"), out_le(o, (u32)(36 + n * bits / 8), 4), out_id(o, "WAVE"), out_id(o, "fmt "), out_le(o, 16, 4), out_le(o, 1, 2), out_le(o, 1, 2), out_le(o, 22050, 4);
+    out_le(o, (u32)(22050 * bits / 8), 4), out_le(o, (u32)bits / 8, 2), out_le(o, (u32)bits, 2), out_id(o, "data"), out_le(o, (u32)(n * bits / 8), 4);
+    for (i = 0; i < n; ++i) out_le(o, bits == 8 ? (u32)((tone(i) >> 8) + 128) : (u32)tone(i) << (bits - 16), bits / 8);
+  }
+}
+static void midi_file(struct Out *o, int key, int prog, int smus) { /* a note for a second, then a drum */
+  static const u8 notes[] = {0, 0xFF, 0x51, 3, 7, 0xA1, 0x20, 0, 0xC0, 0, 0, 0x90, 69, 100, 0x81, 0x40, 69, 0, 0, 0x99, 38, 100, 96, 0x89, 38, 0, 0, 0xFF, 0x2F, 0};
+  int i;
+  o->n = 0;
+  if (smus) {
+    out_id(o, "FORM"), w32(o, 0), out_id(o, "SMUS"), out_id(o, "SHDR"), w32(o, 4), w16(o, 120 * 128), w8(o, 127), w8(o, 1);
+    out_id(o, "TRAK"), w32(o, 4), w8(o, (u32)key), w8(o, 0), w8(o, 128), w8(o, 8); /* a half note, a rest */
+    patch32(o, 4, o->n - 8);
+    return;
+  }
+  out_id(o, "MThd"), w32(o, 6), w16(o, 0), w16(o, 1), w16(o, 96), out_id(o, "MTrk"), w32(o, sizeof(notes));
+  for (i = 0; i < (int)sizeof(notes); ++i) w8(o, i == 9 ? (u32)prog : notes[i] == 69 ? (u32)key : notes[i]);
+}
+static void near_pcm(const s16 *a, const s16 *b, int n, int most, const char *what) {
+  int i, k = 0;
+  for (i = 0; i < n * 2 && k <= most; ++i) k = MAX(k, ABS(a[i] - b[i]));
+  CHECK(k <= most, "%s: %d away at %d", what, k, (i - 1) / 2);
+}
+static void sounds(void) {
+  struct Out o = {0, 0, 0, 0};
+  struct Sound s = {"", 100, 1, 0, 0, 0, 0};
+  char name[600], ani[600];
+  const char *e;
+  int i, k, t;
+  s16 *all, *pcm;
+  snprintf(s.file, sizeof(s.file), "%s/sound", dir);
+  snprintf(name, sizeof(name), "%s/a.nyxanim", dir), snprintf(ani, sizeof(ani), "%s/b.anim", dir);
+  for (k = 0; k < 7; ++k) { /* each kind of file, then damaged ones */
+    sound_file(&o, k);
+    file_write(s.file, o.p, (int)o.n);
+    e = sound_read(&s, SOUND_RATE * 10);
+    CHECK(!e && s.all && ABS(s.n - 22000) < 30, "sound %d: %s, %d", k, e ? e : "", s.n);
+    if (e) continue;
+    CHECK(ABS((int)crossings(s.pcm, s.n) - 880) < 4, "sound %d: %u times through 0", k, crossings(s.pcm, s.n));
+    CHECK(ABS(ABS(s.pcm[2000]) - 12000) < 400 && ABS(ABS(s.pcm[2001]) - (k == 1 ? 6000 : 12000)) < 400, "sound %d: %d, %d", k, s.pcm[2000], s.pcm[2001]);
+    e = sound_read(&s, 5000);
+    CHECK(!e && !s.all && s.n <= 5000 && s.n > 4900, "only a part: %d", s.n);
+    for (i = 0; i < 150; ++i) {
+      const int cut = i % 3 ? (int)o.n : (int)(rnd() % o.n);
+      u8 *d = mem_get(o.n);
+      memcpy(d, o.p, o.n);
+      for (t = 0; t < 3; ++t) d[rnd() % (i & 1 ? 64 : o.n)] = (u8)rnd();
+      file_write(s.file, d, cut);
+      mem_put(d);
+      sound_read(&s, 30000);
+    }
+  }
+  for (k = 0; k < 20; ++k) { /* every family of instruments is in tune */
+    const int key = k & 1 ? 57 : 69, hz = k & 1 ? 220 : 440;
+    double best = 0, at = 0, f;
+    midi_file(&o, key, k * 8 % 128, k > 15);
+    file_write(s.file, o.p, (int)o.n);
+    e = sound_read(&s, SOUND_RATE * 10);
+    CHECK(!e && s.all && s.n > SOUND_RATE, "music %d: %s, %d", k, e ? e : "", s.n);
+    if (e) continue;
+    for (f = hz * 0.97; f < hz * 1.03; f *= 1.001) {
+      double re = 0, im = 0;
+      for (i = 0; i < 16384; ++i) re += s.pcm[i * 2] * __builtin_cos(i * f * 6.283185307 / SOUND_RATE), im += s.pcm[i * 2] * __builtin_sin(i * f * 6.283185307 / SOUND_RATE);
+      if (re * re + im * im > best) best = re * re + im * im, at = f;
+    }
+    CHECK(at > hz * 0.995 && at < hz * 1.005, "music %d: %.1f Hz instead of %d", k, at, hz);
+    for (i = 0; i < 100; ++i) {
+      u8 *d = mem_get(o.n);
+      memcpy(d, o.p, o.n);
+      for (t = 0; t < 3; ++t) d[8 + rnd() % (o.n - 8)] = (u8)rnd();
+      file_write(s.file, d, i % 4 ? (int)o.n : (int)(rnd() % o.n));
+      mem_put(d);
+      sound_read(&s, 20000);
+    }
+  }
+  /* together with frames */
+  sound_file(&o, 3);
+  file_write(s.file, o.p, (int)o.n);
+  SND = s, SND.pcm = 0, SND.n = 0, SND.start = 3, SND.round = 1, SND.volume = 50;
+  sound_drop(&s);
+  for (t = 0; t < 2; ++t) {
+    struct Reel r, l;
+    struct Playing p;
+    const struct Rect whole = {0, 0, 64, 40};
+    setup(64, 40, t, 32);
+    frames_set(30);
+    for (i = 0; i < 30; ++i) frame_go(i), frame_paint(i, 1);
+    frames[4].delay = 30; /* half a second */
+    frame_go(0), frame_keep();
+    play_rate = 12;
+    D.kind = t ? K_RGB24 : K_PLANAR, D.depth = t ? 24 : 5;
+    k = frame_samples(30, 12);
+    CHECK(ABS(k - (29 * SOUND_RATE / 12 + SOUND_RATE / 2)) < 40, "30 frames take %d", k);
+    all = sound_fit(&SND, 0, k, frame_samples(2, 12));
+    CHECK(all && !all[frame_samples(2, 12) * 2 - 2] && ABS(ABS(all[frame_samples(2, 12) * 2 + 2000]) - 6000) < 300 && all[k * 2 - 40], "it starts with the third frame, at half the volume, and again");
+    if (!all) continue;
+    e = frames_reel(&r, 0, 29, D.kind, D.depth, whole, 0);
+    CHECK(!e, "reel: %s", e ? e : "");
+    if (e) continue;
+    r.rate = 12;
+    reel_sound(&r, &SND, 0);
+    CHECK(r.pcm && r.npcm == k && reel_samples(&r, 30) == k, "the reel has %d of %d", r.npcm, k);
+    near_pcm(r.pcm, all, k, 0, "in the reel");
+    e = reel_save(&r, name);
+    CHECK(!e, "save: %s", e ? e : "");
+    e = reel_load(&l, name);
+    CHECK(!e && l.pcm && l.npcm == k, "load: %s, %d", e ? e : "", e ? 0 : l.npcm);
+    if (!e && l.pcm) near_pcm(l.pcm, all, k, 1, "from the file");
+    memset(&p, 0, sizeof(p));
+    p.how = ONCE, p.step = 1, p.rate = 12;
+    nheard = 0;
+    if (!e) {
+      CHECK(reel_play(&l, &p) == 0, "played");
+      CHECK(nheard >= k - AUDIO_BLOCK * 8, "%d of %d are heard", nheard, k);
+      near_pcm(heard, all, MIN(nheard, k) - AUDIO_BLOCK, 1, "what is heard");
+      audio_trouble = 1;
+      p.at = 0, nheard = 0;
+      CHECK(reel_play(&l, &p) == 0 && !nheard, "without the sound hardware");
+      audio_trouble = 0;
+      reel_free(&l);
+    }
+    reel_free(&r);
+    /* an IFF ANIM: eight bits */
+    e = anim_save(ani, 0, 29, AS_PAGE);
+    CHECK(!e, "ANIM: %s", e ? e : "");
+    e = anim_reel(ani, &l);
+    CHECK(!e && l.pcm && l.npcm == k, "ANIM as a reel: %s, %d of %d", e ? e : "", e ? 0 : l.npcm, k);
+    if (!e && l.pcm) near_pcm(l.pcm, all, k, 130, "ANIM");
+    if (!e) reel_free(&l);
+    {
+      const struct Sound keep = SND;
+      SND.pcm = 0;
+      e = anim_load(ani, 0);
+      CHECK(!e && SND.pcm && SND.n == k && !*SND.file && SND.start == 1, "ANIM in the program: %s, %d of %d, starts at %d, file %s", e ? e : "", SND.n, k, SND.start, SND.file);
+      if (SND.pcm) near_pcm(SND.pcm, all, k, 130, "ANIM in the program");
+      e = anim_save(name, 10, 19, AS_PAGE); /* a part */
+      CHECK(!e && !anim_reel(name, &l), "a part");
+      if (l.pcm) near_pcm(l.pcm, all + frame_samples(10, 12) * 2, l.npcm, 260, "a part");
+      CHECK(l.pcm && l.npcm == frame_samples(20, 12) - frame_samples(10, 12), "a part: %d", l.npcm);
+      reel_free(&l);
+      sound_drop(&SND);
+      SND = keep;
+    }
+    mem_put(all);
+  }
+  { /* a damaged file */
+    int n;
+    u8 *const d = file_read(ani, &n);
+    for (i = 0; i < 200 && d; ++i) {
+      struct Reel l;
+      u8 *const c = mem_get((u32)n);
+      memcpy(c, d, (size_t)n);
+      for (t = 0; t < 4; ++t) c[rnd() % (u32)(t ? n : 300)] = (u8)rnd();
+      file_write(name, c, i % 3 ? n : (int)(rnd() % (u32)n));
+      mem_put(c);
+      anim_reel(name, &l);
+      reel_free(&l);
+    }
+    mem_put(d);
+  }
+  pcm = sound_fit(&SND, 0, 10, 0);
+  CHECK(pcm != 0, "once more");
+  mem_put(pcm);
+  sound_drop(&SND);
+  CHECK(!HAS_SOUND(&SND) && !sound_fit(&SND, 0, 10, 0), "nothing any more");
+  mem_put(o.p);
+}
+
 static void moves(void) {
   int i, k;
   u32 blank;
@@ -987,7 +1194,7 @@ static u32 clock_ms(void) {
 int main(int argc, char **argv) { /* test DIRECTORY [NAME...] */
   static const struct { const char *name; void (*f)(void); } all[] = {
       {"maths", maths}, {"planar", planar}, {"displays", displays}, {"undo", steps}, {"shapes", shapes}, {"fills", fills},
-      {"modes", modes}, {"brushes", brushes}, {"moves", moves}, {"reels", reels}, {"anims", anims}, {"memory", little_memory}, {"files", files}, {"pictures", pictures}};
+      {"modes", modes}, {"brushes", brushes}, {"moves", moves}, {"reels", reels}, {"anims", anims}, {"sounds", sounds}, {"memory", little_memory}, {"files", files}, {"pictures", pictures}};
   int i, k;
   dir = argc > 1 ? argv[1] : ".";
   for (i = 0; i < COUNT(all); ++i) {

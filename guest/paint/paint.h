@@ -58,6 +58,8 @@ typedef u32 px;
 
 struct Rect { int x0, y0, x1, y1; }; /* x1 and y1 are outside */
 
+#define PATH 256 /* room for the name of a file */
+
 /* ---- the system ---- */
 
 enum Kind { K_PLANAR, K_EHB, K_HAM6, K_HAM8, K_HAM10, K_CHUNKY, K_RGB16, K_RGB24, K_PACK, NKINDS };
@@ -121,6 +123,7 @@ int f_seek(int f, int at);
 int f_size(int f);
 void f_close(int f);
 int f_delete(const char *name);
+int f_rename(const char *from, const char *to);
 struct Dirent { char name[108]; u8 dir; int size; };
 void f_here(char *path); /* the current directory, at most 200 characters */
 int f_list(const char *path, struct Dirent *e, int max); /* "" lists the volumes; -1: no such directory */

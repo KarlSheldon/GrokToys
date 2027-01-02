@@ -17,6 +17,8 @@
 #define NYXR ID('N', 'Y', 'X', 'R') /* the ranges as this program has them */
 #define NYXA ID('N', 'Y', 'X', 'A') /* an animated brush: duration and direction */
 #define ANHD ID('A', 'N', 'H', 'D')
+#define SXHD ID('S', 'X', 'H', 'D') /* sound: how it is, and in every frame a part of it */
+#define SBDY ID('S', 'B', 'D', 'Y')
 #define DLTA ID('D', 'L', 'T', 'A')
 #define DPAN ID('D', 'P', 'A', 'N')
 
@@ -243,14 +245,15 @@ struct Chunks { /* where things are in a FORM ILBM */
   const u8 *bmhd, *body, *dlta, *anhd;
   u32 body_n, dlta_n, camg;
   int has_camg, grab_x, grab_y, has_grab;
-  const u8 *nyxa;
+  const u8 *nyxa, *sxhd, *sbdy;
+  u32 sbdy_n;
   int rate; /* frames in a second, or 0 */
 };
 
 static void read_chunks(const u8 *d, u32 n, struct Chunks *k, struct Image *im) {
   u32 at = 0;
   int i, nr = 0, ncrng = 0, ndrng = 0;
-  k->bmhd = k->body = k->dlta = k->anhd = k->nyxa = 0;
+  k->bmhd = k->body = k->dlta = k->anhd = k->nyxa = k->sxhd = k->sbdy = 0;
   k->body_n = k->dlta_n = 0;
   k->has_grab = k->has_camg = k->rate = 0;
   while (at + 8 <= n) {
@@ -313,6 +316,8 @@ static void read_chunks(const u8 *d, u32 n, struct Chunks *k, struct Image *im) 
       else for (i = 0; i < BEADS; ++i) r->fade[i] = -1;
       im->has_ranges = 1;
     } else if (id == NYXA && len >= 4) k->nyxa = p;
+    else if (id == SXHD && len >= 22) k->sxhd = p;
+    else if (id == SBDY) k->sbdy = p, k->sbdy_n = len;
     else if (id == DPAN && len >= 5) k->rate = p[4];
     else if (id == ANHD && len >= 24) k->anhd = p;
     else if (id == DLTA) k->dlta = p, k->dlta_n = len;
@@ -584,16 +589,32 @@ static void write_body(struct Out *o, const struct Format *f, const px *p, int w
   if (fewer) ncol = colours, colours_changed();
 }
 
+static const char *write_to(const char *name, const struct Out *o) {
+  const char *e = 0;
+  const int f = f_open(name, 1);
+  if (!f) return "The file cannot be created.";
+  if (f_write(f, o->p, (int)o->n) != (int)o->n) e = cannot_write;
+  f_close(f);
+  if (e) f_delete(name);
+  return e;
+}
+/* The old file stays until the new one is complete: a full disk does not cost what was there. */
 const char *out_file(struct Out *o, const char *name) {
   const char *e = 0;
-  int f;
-  if (o->bad) e = no_memory;
-  else if (!(f = f_open(name, 1))) e = "The file cannot be created.";
-  else {
-    if (f_write(f, o->p, (int)o->n) != (int)o->n) e = cannot_write;
-    f_close(f);
-    if (e) f_delete(name);
-  }
+  char beside[PATH];
+  int f, old = -1, at = 0, n;
+  if (o->bad) return mem_put(o->p), no_memory;
+  if ((f = f_open(name, 0)) != 0) old = f_size(f), f_close(f);
+  for (n = 0; name[n] && n < PATH - 12; ++n)
+    if (beside[n] = name[n], name[n] == '/' || name[n] == ':') at = n + 1;
+  beside[at] = 0;
+  str_add(beside + at, "nyx-new.tmp");
+  if (old < 0 || name[n]) e = write_to(name, o);
+  else if (!write_to(beside, o)) {
+    if (!f_delete(name)) e = "The old file cannot be replaced.", f_delete(beside);
+    else if (!f_rename(beside, name)) e = write_to(name, o), f_delete(beside);
+  } else if ((u32)old >= o->n) e = write_to(name, o); /* no room for both, but for one */
+  else e = "There is no room for the new file.\nThe old one is still there.";
   mem_put(o->p);
   return e;
 }
@@ -976,7 +997,27 @@ static int usual_time(const int *t, int n) {
 
 struct Colours anim_ranges;
 
-static const char *frames_read(struct Reader *r, const char *e, struct Incoming *in, struct Reel *reel, int *rate) {
+/* The sound of an IFF ANIM: in each frame first all of the left side, then all of the right one. It becomes pairs of 16 bits. */
+struct Sounds { struct Out o; int bits, sides, rate; u32 end[2]; }; /* end: before the last frame, and the one before that */
+static void sound_part(struct Sounds *z, const struct Chunks *k) {
+  int i, n, side;
+  if (k->sxhd && !z->bits) {
+    z->bits = r32(k->sxhd + 10) ? -1 : k->sxhd[0], z->sides = k->sxhd[15] == 2 ? 2 : 1, z->rate = (int)r32(k->sxhd + 16);
+    if ((z->bits != 8 && z->bits != 16) || z->rate < 1000 || z->rate > 200000) z->bits = -1;
+  }
+  z->end[1] = z->end[0], z->end[0] = z->o.n;
+  if (!k->sbdy || z->bits < 8 || z->o.bad) return;
+  n = (int)k->sbdy_n / (z->bits / 8) / z->sides;
+  if (!grow(&z->o, (u32)n * 4)) return;
+  for (i = 0; i < n; ++i)
+    for (side = 0; side < 2; ++side) {
+      const int at = i + (side && z->sides == 2 ? n : 0);
+      if (z->bits == 8) w8(&z->o, k->sbdy[at]), w8(&z->o, 0);
+      else w16(&z->o, r16(k->sbdy + at * 2));
+    }
+}
+
+static const char *frames_read(struct Reader *r, const char *e, struct Incoming *in, struct Reel *reel, int *rate, struct Sounds *snd) {
   struct Chunks k;
   int n = 0, i, usual, *times = mem_get((u32)MAX(r->count, 1) * sizeof(int));
   u32 sums[4] = {0, 0, 0, 0}, pal[256];
@@ -988,6 +1029,7 @@ static const char *frames_read(struct Reader *r, const char *e, struct Incoming 
     if (n < 2) sums[n] = sums[3];
     if (n < r->count) times[n] = r->delay;
     if (!n) r->rate = k.rate, anim_ranges = r->im.c;
+    sound_part(snd, &k);
     if (reel) {
       const int kind = r->im.kind;
       if (!n) {
@@ -1042,8 +1084,15 @@ const char *anim_load(const char *name, int append) {
   struct Incoming in = {0, 0, 0, 0, {0}};
   const char *e = reader_open(&r, name);
   int rate;
+  struct Sounds snd = {{0, 0, 0, 0}, 0, 0, 0, {0, 0}};
   in.append = append;
-  e = frames_read(&r, e, &in, 0, &rate);
+  e = frames_read(&r, e, &in, 0, &rate, &snd);
+  if (r.twice) snd.o.n = snd.end[1]; /* the first two frames once more */
+  if (in.n && !append) {
+    sound_drop(&SND);
+    if (snd.o.n) sound_take(&SND, snd.o.p, (int)snd.o.n / 4, snd.rate);
+  }
+  mem_put(snd.o.p);
   if (in.n) {
     frame_keep();
     if (r.twice) frames_remove(nframes - 2, 2);
@@ -1060,14 +1109,22 @@ const char *anim_reel(const char *name, struct Reel *reel) {
   static const struct Reel none;
   const char *e = reader_open(&r, name);
   int rate;
+  struct Sounds snd = {{0, 0, 0, 0}, 0, 0, 0, {0, 0}};
   *reel = none;
-  e = frames_read(&r, e, 0, reel, &rate);
+  e = frames_read(&r, e, 0, reel, &rate, &snd);
   reel->rate = rate;
+  if (r.twice) snd.o.n = snd.end[1];
   if (!r.n_read && !e) e = file_cut;
   if (!reel->n || !reel_close(reel, r.twice)) {
     reel_free(reel);
     if (!e) e = no_memory;
+  } else if (snd.o.n) {
+    static struct Sound s;
+    sound_drop(&s);
+    if (!sound_take(&s, snd.o.p, (int)snd.o.n / 4, snd.rate)) reel_sound(reel, &s, 0);
+    sound_drop(&s);
   }
+  mem_put(snd.o.p);
   reader_end(&r);
   return e;
 }
@@ -1089,6 +1146,14 @@ static void anhd(struct Out *o, int op, int w, int h, u32 time, int delay) {
   end(o, at);
 }
 
+static void sound_out(struct Out *o, const s16 *pcm, int a, int b, int from) { /* eight bits: the programs that know this chunk want no more */
+  const u32 at = begin(o, SBDY);
+  int side, i;
+  for (side = 0; side < 2; ++side)
+    for (i = a - from; i < b - from; ++i) w8(o, (u32)(CLAMP(pcm[i * 2 + side] + 128, -32768, 32767) >> 8));
+  end(o, at);
+}
+
 /* Frames from a to b of the picture, or all cels of the brush. */
 static const char *anim_write(const char *name, int from, int to, int as, int brush) {
   struct Out o = {0, 0, 0, 0};
@@ -1100,8 +1165,10 @@ static const char *anim_write(const char *name, int from, int to, int as, int br
   px *page = 0;
   const char *e = 0;
   struct Colours *col = mem_get(sizeof(*col));
+  const int long_ = brush ? 0 : frame_samples(to + 1, play_rate) - frame_samples(from, play_rate);
+  s16 *const pcm = brush ? 0 : sound_fit(&SND, frame_samples(from, play_rate), long_, frame_samples(MAX(SND.start, 1) - 1, play_rate));
   b[0].p = b[1].p = b[2].p = 0;
-  if (!col) return no_memory;
+  if (!col) return mem_put(pcm), no_memory;
   *col = C;
   if (brush) {
     w = h = 1;
@@ -1140,6 +1207,14 @@ static const char *anim_write(const char *name, int from, int to, int as, int br
       w8(&o, 0);
       w16(&o, 0);
       end(&o, (u32)k);
+      if (pcm) {
+        k = (int)begin(&o, SXHD);
+        w8(&o, 8), w8(&o, 64); /* bits, volume */
+        w32(&o, (u32)frame_samples(1, play_rate)), w32(&o, 3546895 / SOUND_RATE), w32(&o, 0); /* for a frame; period; not packed */
+        w8(&o, 2), w8(&o, 2), w32(&o, SOUND_RATE), w16(&o, 0); /* stereo */
+        end(&o, (u32)k);
+        sound_out(&o, pcm, frame_samples(from, play_rate), frame_samples(from + 1, play_rate), frame_samples(from, play_rate));
+      }
       if (brush) {
         k = (int)begin(&o, NYXA);
         w16(&o, (u32)cel_duration);
@@ -1150,11 +1225,13 @@ static const char *anim_write(const char *name, int from, int to, int as, int br
       if (f.depth <= 8) copy_mem(b[1].p, b[0].p, (u32)b[0].row * (u32)h * (u32)f.depth);
     } else if (f.depth > 8) { /* whole pictures: the differences are only for eight planes */
       anhd(&o, 0, w, h, time, delay);
+      if (pcm) sound_out(&o, pcm, frame_samples(from + j, play_rate), frame_samples(from + j + 1, play_rate), frame_samples(from, play_rate));
       k = (int)o.n;
       write_head(&o, &f, w, h, col, 0, 0, 0, 1);
       write_body(&o, &f, p, w, h, col, brush, 0);
     } else {
       anhd(&o, 5, w, h, time, delay);
+      if (pcm) sound_out(&o, pcm, frame_samples(from + j, play_rate), frame_samples(from + j + 1, play_rate), frame_samples(from, play_rate));
       if (!brush && frames[from + j].pal) {
         k = (int)begin(&o, CMAP);
         for (x = 0; x < f.colours; ++x) {
@@ -1178,6 +1255,7 @@ static const char *anim_write(const char *name, int from, int to, int as, int br
   }
   end(&o, all);
   for (i = 0; i < 3; ++i) mem_put(b[i].p);
+  mem_put(pcm);
   mem_put(page);
   mem_put(col);
   if (e) {

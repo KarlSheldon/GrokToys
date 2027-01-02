@@ -82,7 +82,6 @@ int ui_ask(const char *text, const char *ok, const char *cancel); /* lines are s
 void ui_tell(const char *text);
 int ui_number(const char *title, const char *label, int *v, int lo, int hi);
 int ui_file(const char *title, const char *button, char *path, int must_exist, const char *ending); /* ending: of a file that is saved, such as ".png"; or 0 */
-#define PATH 256
 
 struct Item {
   const char *name, *key;

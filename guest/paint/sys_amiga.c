@@ -6,6 +6,7 @@
  * front, a vertical blank server points Monica at our own bitmap.
  */
 #include "paint.h"
+#include "sound.h"
 
 #define L(p, o) (*(u32 *)((u8 *)(p) + (o)))
 #define W(p, o) (*(u16 *)((u8 *)(p) + (o)))
@@ -608,6 +609,101 @@ int sys_hz(void) { return MAX((int)B(SysBase, 530), 1); }
 static u8 letters[256][8];
 const u8 *sys_glyph(int c) { return letters[c & 255]; }
 
+/* ---- sound: audio.device, each side with two voices, one for the high 8 bits and one with a 64th of the volume for 6 more ---- */
+
+#define IOA 68
+static struct { u8 *chip, *io[AUDIO_BLOCKS * 4], *ctl; void *port; void *dev; u8 busy[AUDIO_BLOCKS]; int next, running; } A;
+
+static void audio_cmd(int what) {
+  W(A.ctl, 28) = (u16)what, B(A.ctl, 30) = 1; /* quick */
+  L(A.ctl, 24) = 15;
+  CALL(A.dev, -30, 0, 0, 0, 0, 0, U(A.ctl)); /* BeginIO */
+  if (!(B(A.ctl, 30) & 1)) CALL(SysBase, -474, 0, 0, 0, 0, 0, U(A.ctl)); /* WaitIO */
+}
+int audio_open(void) {
+  static const u8 all[1] = {15};
+  int i;
+  A.port = (void *)CALL(SysBase, -666); /* CreateMsgPort */
+  A.ctl = A.port ? (u8 *)CALL(SysBase, -654, IOA, 0, 0, 0, U(A.port)) : 0; /* CreateIORequest */
+  A.chip = (u8 *)CALL(SysBase, -198, AUDIO_BLOCKS * AUDIO_BLOCK * 4, 0x10002); /* chip, clear */
+  if (A.ctl && A.chip) {
+    L(A.ctl, 34) = U(all), L(A.ctl, 38) = 1, B(A.ctl, 30) = 0x40; /* do not wait */
+    if (!CALL(SysBase, -444, 0, 0, 0, 0, U("audio.device"), U(A.ctl))) A.dev = (void *)L(A.ctl, 20);
+  }
+  for (i = 0; i < AUDIO_BLOCKS * 4 && A.dev; ++i) {
+    static const u8 voice[4] = {1, 8, 2, 4};
+    u8 *const io = A.io[i] = (u8 *)CALL(SysBase, -654, IOA, 0, 0, 0, U(A.port));
+    if (!io) {
+      audio_close();
+      return 0;
+    }
+    L(io, 20) = L(A.ctl, 20), L(io, 24) = voice[i & 3], W(io, 32) = W(A.ctl, 32);
+    W(io, 28) = 3;
+    L(io, 34) = U(A.chip) + (u32)i * AUDIO_BLOCK, L(io, 38) = AUDIO_BLOCK;
+    W(io, 42) = (u16)((L(SysBase, 568) * 5 + SOUND_RATE / 2) / SOUND_RATE), W(io, 44) = i & 1 ? 1 : 64, W(io, 46) = 1;
+  }
+  if (!A.dev) audio_close();
+  return A.dev != 0;
+}
+int audio_free(void) {
+  int i, k, n = 0;
+  for (i = 0; i < AUDIO_BLOCKS; ++i) {
+    for (k = 0; k < 4 && A.busy[i]; ++k)
+      if (!CALL(SysBase, -468, 0, 0, 0, 0, 0, U(A.io[i * 4 + k]))) break; /* CheckIO */
+    if (A.busy[i] && k < 4) continue;
+    for (k = 0; k < 4 && A.busy[i]; ++k) CALL(SysBase, -474, 0, 0, 0, 0, 0, U(A.io[i * 4 + k]));
+    A.busy[i] = 0;
+    ++n;
+  }
+  return n;
+}
+void audio_put(const s16 *p) {
+  int i, k;
+  const int at = A.next;
+  s8 *const to = (s8 *)A.chip + at * 4 * AUDIO_BLOCK;
+  if (A.busy[at]) return;
+  for (i = 0; i < AUDIO_BLOCK; ++i) {
+    const int l = *p++, r = *p++;
+    to[i] = (s8)(l >> 8), to[i + AUDIO_BLOCK] = (s8)((l & 255) >> 2);
+    to[i + AUDIO_BLOCK * 2] = (s8)(r >> 8), to[i + AUDIO_BLOCK * 3] = (s8)((r & 255) >> 2);
+  }
+  CALL(SysBase, -636); /* CacheClearU */
+  if (!A.running) audio_cmd(6); /* stop: so that all four begin together */
+  for (k = 0; k < 4; ++k) {
+    u8 *const io = A.io[at * 4 + k];
+    B(io, 30) = 0x10; /* with period and volume */
+    CALL(A.dev, -30, 0, 0, 0, 0, 0, U(io));
+  }
+  if (!A.running) audio_cmd(7);
+  A.running = 1;
+  A.busy[at] = 1;
+  A.next = (at + 1) % AUDIO_BLOCKS;
+}
+void audio_stop(void) {
+  int i, k;
+  if (!A.running) return;
+  for (i = AUDIO_BLOCKS; i-- > 0;) /* the last ones first, so that none of them is heard */
+    for (k = 0; k < 4 && A.busy[(A.next + i) % AUDIO_BLOCKS]; ++k) CALL(SysBase, -480, 0, 0, 0, 0, 0, U(A.io[(A.next + i) % AUDIO_BLOCKS * 4 + k])); /* AbortIO */
+  for (i = 0; i < AUDIO_BLOCKS; ++i) {
+    for (k = 0; k < 4 && A.busy[i]; ++k) CALL(SysBase, -474, 0, 0, 0, 0, 0, U(A.io[i * 4 + k]));
+    A.busy[i] = 0;
+  }
+  A.next = A.running = 0;
+}
+void audio_close(void) {
+  int i;
+  if (A.dev) audio_stop(), CALL(SysBase, -450, 0, 0, 0, 0, 0, U(A.ctl)); /* CloseDevice */
+  A.dev = 0;
+  for (i = 0; i < AUDIO_BLOCKS * 4; ++i) {
+    if (A.io[i]) CALL(SysBase, -660, 0, 0, 0, 0, U(A.io[i])); /* DeleteIORequest */
+    A.io[i] = 0;
+  }
+  if (A.ctl) CALL(SysBase, -660, 0, 0, 0, 0, U(A.ctl));
+  if (A.port) CALL(SysBase, -672, 0, 0, 0, 0, U(A.port)); /* DeleteMsgPort */
+  if (A.chip) CALL(SysBase, -210, AUDIO_BLOCKS * AUDIO_BLOCK * 4, 0, 0, 0, 0, U(A.chip));
+  A.ctl = A.chip = 0, A.port = 0;
+}
+
 /* ---- files ---- */
 
 int f_open(const char *name, int write) { return (int)CALL(dos, -30, 0, U(name), write ? 1006 : 1005); }
@@ -620,6 +716,7 @@ int f_size(int f) {
 }
 void f_close(int f) { CALL(dos, -36, 0, (u32)f); }
 int f_delete(const char *name) { return CALL(dos, -72, 0, U(name)) != 0; }
+int f_rename(const char *from, const char *to) { return CALL(dos, -78, 0, U(from), U(to)) != 0; }
 
 void f_here(char *path) {
   if (!CALL(dos, -402, 0, L(task, 152), U(path), 200)) *path = 0; /* NameFromLock(pr_CurrentDir) */

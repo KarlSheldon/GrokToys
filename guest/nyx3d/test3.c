@@ -5,7 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/time.h>
+#include <unistd.h>
 
 static long checks, bad;
 #define OKAY(c) (++checks, (c) ? 0 : (++bad, printf("line %d: %s\n", __LINE__, #c)))
@@ -257,7 +259,7 @@ static void files(const char *dir) {
 #define L16(v) (f[n++] = (u8)(v), f[n++] = (u8)((v) >> 8))
 #define L32(v) (L16((v) & 0xFFFF), L16((u32)(v) >> 16))
     static const u8 faces[12][3] = {{0, 2, 3}, {0, 3, 1}, {4, 5, 7}, {4, 7, 6}, {0, 1, 5}, {0, 5, 4}, {2, 6, 7}, {2, 7, 3}, {0, 4, 6}, {0, 6, 2}, {1, 3, 7}, {1, 7, 5}};
-    const int mat = 6 + 6 + 4 + 6 + 9, verts = 8 + 8 * 12, group = 6 + 4 + 2, fac = 8 + 12 * 8 + group, mesh = 6 + verts + fac, ob = 6 + 5 + mesh, edit = 6 + mat + ob;
+    const int mat = 6 + 6 + 4 + 6 + 9, verts = 8 + 8 * 12, group = 6 + 4 + 2 + 24, fac = 8 + 12 * 8 + group, mesh = 6 + verts + fac, ob = 6 + 5 + mesh, edit = 6 + mat + ob;
     L16(0x4D4D), L32(6 + edit), L16(0x3D3D), L32(edit);
     L16(0xAFFF), L32(mat), L16(0xA000), L32(6 + 4), memcpy(f + n, "red", 4), n += 4, L16(0xA020), L32(6 + 9), L16(0x11), L32(9), f[n++] = 200, f[n++] = 20, f[n++] = 10;
     L16(0x4000), L32(ob), memcpy(f + n, "cube", 5), n += 5, L16(0x4100), L32(mesh);
@@ -270,7 +272,8 @@ static void files(const char *dir) {
       }
     L16(0x4120), L32(fac), L16(12);
     for (j = 0; j < 12; ++j) L16(faces[j][0]), L16(faces[j][1]), L16(faces[j][2]), L16(7);
-    L16(0x4130), L32(group), memcpy(f + n, "red", 4), n += 4, L16(0);
+    L16(0x4130), L32(group), memcpy(f + n, "red", 4), n += 4, L16(12);
+    for (j = 0; j < 12; ++j) L16(j);
     snprintf(b, 300, "%s/cube.3ds", dir);
     for (i = 0; i < 200; ++i) {
       u8 g[600];
@@ -602,6 +605,105 @@ static void pictures(void) { /* every mode and effect gives a picture, the same 
   mem_put(p), mem_put(q);
 }
 
+static float area_of_all(void) {
+  struct Obj *o;
+  float a = 0;
+  int i;
+  for (o = world; o; o = obj_walk(o, world))
+    if (IS_SOLID(o->type)) {
+      struct Tris t;
+      OKAY(tris_of(o, &t, 1));
+      for (i = 0; i < t.np; ++i) t.p[i] = point(&o->at, t.p[i]);
+      for (i = 0; i < t.nt; ++i) a += vlen(vcross(vsub(t.p[t.t[i * 3 + 1]], t.p[t.t[i * 3]]), vsub(t.p[t.t[i * 3 + 2]], t.p[t.t[i * 3]]))) / 2;
+      tris_free(&t);
+    }
+  return a;
+}
+static void damage(const char *from, const char *to, int times) { /* nothing may happen but a message, and all memory comes back */
+  int n, i, k;
+  u8 *const d = file_read(from, &n);
+  long was;
+  OKAY(d != 0);
+  scene_new(), mats_default();
+  was = host_memory;
+  for (i = 0; i < times && d; ++i) {
+    const int cut = i % 4 ? n : rand() % n;
+    FILE *const f = fopen(to, "wb");
+    u8 *const c = mem_get((u32)n);
+    memcpy(c, d, (size_t)n);
+    for (k = rand() % 8; k >= 0; --k) c[rand() % (k & 1 ? MIN(n, 400) : n)] = (u8)(i & 1 ? rand() : "0123456789 \n-.e"[rand() % 15]);
+    fwrite(c, 1, (size_t)cut, f), fclose(f);
+    mem_put(c);
+    host_limit = i % 5 ? 1L << 40 : host_memory + n * 2 + rand() % (n * 8 + 100000);
+    scene_load(to, 0);
+    host_limit = 1L << 40;
+    if (i % 3 == 0) scene_eval(0), scene_load(to, 1);
+    scene_new(), mats_default();
+  }
+  mem_put(d);
+  undo_forget();
+  OKAY(host_memory <= was);
+  if (host_memory > was) printf("  %ld bytes are lost with %s\n", host_memory - was, from);
+}
+static void formats(const char *dir) { /* out to every format and back in again */
+  int i;
+  for (i = 0; i < NFORMS3; ++i) {
+    char a[300], b[300];
+    struct V lo, hi, l2, h2;
+    float size, size2;
+    struct Obj *o;
+    const char *e;
+    demo();
+    while ((o = obj_find(world, T_CAMERA, 0)) || (o = obj_find(world, T_LIGHT, 0))) obj_out(o), obj_free(o);
+    scene_eval(0);
+    obj_bounds(world, &lo, &hi), size = area_of_all();
+    snprintf(a, 300, "%s/all%s", dir, forms3[i].ending), snprintf(b, 300, "%s/bad%s", dir, forms3[i].ending);
+    e = model_save(a);
+    if (e) printf("  %s: %s\n", a, e);
+    OKAY(!e);
+    scene_new(), mats_default();
+    e = scene_load(a, 0);
+    if (e) printf("  %s: %s\n", a, e);
+    OKAY(!e);
+    scene_eval(0);
+    obj_bounds(world, &l2, &h2), size2 = area_of_all();
+    NEAR(vlen(vsub(lo, l2)), 0, 0.06), NEAR(vlen(vsub(hi, h2)), 0, 0.06), NEAR(size2 / size, 1, 0.01);
+    e = scene_load(a, 1); /* beside it */
+    OKAY(!e), scene_eval(0);
+    NEAR(area_of_all() / size, 2, 0.02);
+    demo();
+    while (world->sub->next) o = world->sub->next, obj_out(o), obj_free(o); /* something small, for more rounds */
+    obj_unpick(), world->sub->sel = 1;
+    put_at(T_BOX, v3(0, 0, 0), v3(1, 1, 1), 0x3060C0), put_at(T_TUBE, v3(2, 0, 0), v3(1, 1, 1), 0xC06030);
+    OKAY(!model_save(a));
+    damage(a, b, 120);
+  }
+}
+static void file_kept(const char *dir) { /* what cannot be written does not harm what is there */
+  char a[300], b[300];
+  struct Out o = {0, 0, 0, 0};
+  u8 *d;
+  int n, i;
+  snprintf(a, 300, "%s/kept", dir), snprintf(b, 300, "%s/nyx-new.tmp", dir);
+  for (i = 0; i < 3000; ++i) w8(&o, 7);
+  OKAY(!out_file(&o, a)), OKAY(file_read(b, &n) == 0);
+  o.p = 0, o.n = o.room = 0;
+  for (i = 0; i < 5000; ++i) w8(&o, 9);
+  OKAY(!out_file(&o, a)), OKAY(file_read(b, &n) == 0);
+  d = file_read(a, &n);
+  OKAY(d && n == 5000 && d[4999] == 9), mem_put(d);
+  o.p = 0, o.n = o.room = 0;
+  for (i = 0; i < 100; ++i) w8(&o, 5);
+  OKAY(!out_file(&o, a)), d = file_read(a, &n);
+  OKAY(d && n == 100 && d[99] == 5), mem_put(d);
+  OKAY(!mkdir(b, 0777)); /* now the new one cannot be written: the old one stays */
+  o.p = 0, o.n = o.room = 0;
+  for (i = 0; i < 200; ++i) w8(&o, 4);
+  OKAY(out_file(&o, a) != 0), d = file_read(a, &n);
+  OKAY(d && n == 100 && d[99] == 5), mem_put(d);
+  OKAY(!rmdir(b));
+}
+
 static void scene_for_disk(const char *name) { /* the example that comes with the program: the demo, and things move */
   struct Obj *me, *k;
   int i;
@@ -619,7 +721,11 @@ static void scene_for_disk(const char *name) { /* the example that comes with th
 
 int main(int argc, char **argv) {
   if (argc == 3) return scene_for_disk(argv[2]), 0;
-  if (argc < 5) maths(), solids(), motion(), builders(), pictures(), files(argc > 1 ? argv[1] : ".");
+  if (argc == 4) return damage(argv[2], argv[3], 150), printf("%ld checks, %ld failed\n", checks, bad), bad != 0; /* any other model: test3 DIRECTORY FILE DAMAGED */
+  if (argc < 5) {
+    const char *const d = argc > 1 ? argv[1] : ".";
+    maths(), solids(), motion(), builders(), pictures(), files(d), formats(d), file_kept(d);
+  }
   else {
     demo();
     const int w = atoi(argv[3]), h = atoi(argv[4]);

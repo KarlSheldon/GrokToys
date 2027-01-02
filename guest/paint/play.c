@@ -13,7 +13,7 @@ static struct Reel reel;
 static struct Colours ranges; /* what cycles */
 static char name[PATH];
 static int quit, asked, unattended; /* asked: the name comes from our own requester. unattended: to go on by itself at the end */
-static int how, back, rate, loops, seconds, cycling, meter, from_disk;
+static int how, back, rate, loops, seconds, cycling, meter, from_disk, silent;
 
 /* ---- options of the Shell ---- */
 
@@ -37,6 +37,7 @@ static void options(const char *s) {
     else if (str_same(a, "CYCLE")) cycling = 1;
     else if (str_same(a, "SPEED")) meter = 1;
     else if (str_same(a, "DISK")) from_disk = 1;
+    else if (str_same(a, "SILENT")) silent = 1;
     else {
       int *const v = str_same(a, "LOOP") ? &loops : str_same(a, "TIME") ? &seconds : str_same(a, "RATE") ? &rate : 0;
       if (!v) continue;
@@ -192,6 +193,7 @@ static const char *convert_reel(void) {
   mem_put(b[1]);
   mem_put(im.p);
   if (!e && !reel_close(&to, 0)) e = no_memory;
+  to.pcm = reel.pcm, to.npcm = reel.npcm, reel.pcm = 0;
   reel_free(&reel);
   if (e) reel_free(&to);
   reel = to;
@@ -267,6 +269,7 @@ static const char *load(const char *file) {
     e = anim_reel(file, &reel);
     ranges = anim_ranges;
   } else e = load_still(file);
+  if (!e && silent) mem_put(reel.pcm), reel.pcm = 0;
   if (!e && !can(reel.kind, reel.depth)) e = convert_reel();
   return e;
 }

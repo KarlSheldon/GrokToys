@@ -9,6 +9,8 @@
  *         frame in 1/60 sec or 0 for the usual rate (longwords). If bit 0 of the bytes is set,
  *         256 longwords 00RRGGBB are right before the changes: the palette from this frame on
  *   RECS  the palettes and changes
+ *   SOND  may be missing: samples in a second, number of pairs (longwords), and the sound, 16 bits left and
+ *         right in turn, for the whole animation
  * Record i changes frame i - 2 into frame i, and back, because it is combined with exclusive
  * or. Records 0 and 1 start with zeros. Two more at the end lead from the last frames to the
  * first two, so that it goes round without a stop.
@@ -19,7 +21,7 @@
  */
 #ifndef REEL_H
 #define REEL_H
-#include "files.h"
+#include "sound.h"
 
 struct Record { u32 *p; struct Store s; u32 at, bytes; int hold; u32 *pal; u32 stamp; }; /* in Fast RAM (p), above 4 GB (s), or still in the file */
 struct Reel {
@@ -30,6 +32,7 @@ struct Reel {
   u8 *buf[3]; /* while it is made: the frames before */
   struct Out out;
   u8 *data[2];
+  s16 *pcm; int npcm;  /* its sound, SOUND_RATE a second, or 0 */
   int held[2], turn;
 };
 
@@ -44,6 +47,8 @@ void reel_free(struct Reel *r);
 u32 reel_bytes(const struct Reel *r);
 const char *reel_save(struct Reel *r, const char *name);
 const char *reel_load(struct Reel *r, const char *name);    /* what does not fit into memory stays in the file */
+int reel_samples(const struct Reel *r, int f);               /* when frame f begins, in samples; f = n: the length */
+void reel_sound(struct Reel *r, struct Sound *s, int from); /* gives it the sound for frames from `from` on, when they come out of the program */
 extern int reel_disk; /* leave all of it in the file */
 extern struct Colours anim_ranges; /* of the last IFF ANIM file */
 int is_reel(const u8 *d, int n);

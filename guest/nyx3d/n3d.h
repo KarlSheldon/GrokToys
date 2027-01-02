@@ -8,6 +8,8 @@
  *   trace.c   the ray tracer
  *   render.c  whole pictures: antialiasing, effects, the quick solid view
  *   disk.c    scene files, OBJ, 3DS, DXF
+ *   form3.c   models of other programs: STL, PLY, DXF, VRML, glTF, LightWave, Imagine, Videoscape
+ *   real3.c   objects of Real 3D 2
  *   view.c    view windows
  *   req3.c    requesters
  *   main3.c   tools, menus, commands
@@ -292,7 +294,12 @@ const char *scene_save(const char *name);
 const char *scene_load(const char *name, int insert);
 int scene_pack(struct Out *o);               /* for undo as well */
 const char *scene_unpack(const u8 *d, int n, int insert);
-const char *model_load(const char *name);    /* OBJ, 3DS */
+const char *model_load(const char *name);    /* a model of another program, into the current level */
+int is_scene(const char *name);              /* and not one of those */
 const char *obj_save(const char *name), *dxf_save(const char *name);
+#define NFORMS3 10
+struct Form3 { const char *name, *ending; const char *(*save)(const char *name); };
+extern const struct Form3 forms3[NFORMS3];
+const char *model_save(const char *name);    /* in the format that the ending says */
 
 #endif
