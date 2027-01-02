@@ -125,7 +125,9 @@ The tools of NyxPaint and Nyx3D are in one column that scrolls. *Prefs > Toolbox
 
 ## Nyx3D
 
-`Nyx3D` on the Workbench disk is a 3D modeller, animator and ray tracer. It designs and renders in all PAL, NTSC, AGA and AAA/Nyx modes, and saves IFF, PNG, JPEG and PDF, NyxPaint brushes, and animations for NyxPaint and NyxPlay. It is added once to disks that were already set up (`S/AAA-Nyx3D`). Double-click `Nyx3D-Demo.n3d` for an example. [docs/NYX3D.md](docs/NYX3D.md) has the tools and keys.
+`Nyx3D` on the Workbench disk is a 3D modeller, animator and ray tracer. It designs and renders in all PAL, NTSC, AGA and AAA/Nyx modes, and saves IFF, PNG, JPEG and PDF, NyxPaint brushes, and animations for NyxPaint and NyxPlay. It is added once to disks that were already set up (`S/AAA-Nyx3D`). Double-click `Nyx3D-Demo.n3d` for an example. It has a library of 282 materials and textures, reads and writes ten model formats, runs scripts in RPL, the language of Real 3D, and puts MIDI or sampled sound under animations. [docs/NYX3D.md](docs/NYX3D.md) has the tools and keys.
+
+NyxPaint and Nyx3D can be controlled from ARexx: [docs/AREXX.md](docs/AREXX.md) lists the commands. [docs/NYX3D-RPL.md](docs/NYX3D-RPL.md) is about RPL. Examples are in `S:` on the Workbench disk (`S/AAA-NyxScripts` records that).
 
 ## Mouse wheel
 

@@ -60,7 +60,9 @@ The first round of playing works out the frames for the display ("Preparing" in 
 - **IFF ANIM** is for DeluxePaint and other Amiga programs. A 24-bit page can be written as HAM8 or HAM6, which they can show.
 - **One picture for each frame** writes IFF, PNG or JPEG files for programs on the PC.
 
-*Load* recognizes both formats by what is in the file. Animations have no sound.
+*Load* recognizes both formats by what is in the file.
+
+**Anim > Sound** puts a sound under the animation: a MIDI file (`.mid`), which a small synthesizer in the program plays, an IFF score (SMUS), or a sampled sound (IFF 8SVX and 16SV, AIFF, WAV). It can start at any frame, once or again and again, with a volume. It is heard while the animation plays. NyxAnim and IFF ANIM files have it in them, and NyxPlay plays it.
 
 ## NyxPlay, the player
 
@@ -91,6 +93,10 @@ From the Shell: `SYS:NyxPlay file [options]`, for example `SYS:NyxPlay PC:ball.n
 An animation that the display cannot show is changed to the nearest mode once, before it starts: a 24-bit one plays in HAM8 on an Amiga with AGA. That takes a while on a slow processor.
 
 At normal speed of the emulator these play at their full 25 pictures in a second: 320x256 in up to 256 colours, HAM6, HAM8, HAM10, chunky and PACKLUT, 640x480 in 16 and 24 bits. That is for pictures in which a part moves. When every pixel changes in every frame, large formats are slower; `SPEED` shows it.
+
+## Scripts
+
+NyxPaint has an ARexx port, `NYXPAINT.1`, with a command for nearly everything in its menus. **Macro > ARexx Script** (Alt-`x`) starts a script. [AREXX.md](AREXX.md) has the commands, and `S:NyxPaint-Rosette.rexx` is an example.
 
 ## Files
 
@@ -137,7 +143,7 @@ At normal speed of the emulator a full redraw takes the times below. Painting is
 
 ## Not included
 
-Printing (save a PDF and print it on the PC), ARexx, the pressure of graphics tablets, and sound in animations.
+Printing (save a PDF and print it on the PC), and the pressure of graphics tablets.
 
 ## For developers
 
