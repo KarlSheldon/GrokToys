@@ -1,9 +1,11 @@
 /* Runs the whole program on Linux from a script of mouse and key events.
  *   x,y     move the mouse there        d u D U  press and release the left and the right button
  *   c C     click                       'text    keys       kN,Q   key N with qualifier Q
- *   pNAME   a picture of the display    tN       N ticks    =NAME  the page as a picture   rN repeat the next one N times
+ *   pNAME   a picture of the display    tN       N ticks    =NAME  the page as a picture   !LINE  a command as from ARexx
+ *   ?RC LINE  the same, and it has to end with this number   @FILE  more of all these, each in a line of its own
  */
 #include "host.h"
+#include "rexx.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,7 +50,14 @@ static int fuzz(struct Ev *e) {
   return 1;
 }
 
+static int wrong_; /* commands that did not do what they should */
+static int in_command; /* nothing else happens then */
 static int next(struct Ev *e) {
+  if (in_command) { /* until something has been waiting for long */
+    memset(e, 0, sizeof(*e));
+    e->type = EV_KEY, e->key = KEY_ESC;
+    return ++in_command % 3000 == 0;
+  }
   memset(e, 0, sizeof(*e));
   e->x = (short)x, e->y = (short)y;
   if (pause_) {
@@ -71,8 +80,8 @@ static int next(struct Ev *e) {
   for (;;) {
     const char *s;
     if (at == end) {
-      printf("ok\n");
-      exit(0);
+      printf(wrong_ ? "%d commands went wrong\n" : "ok\n", wrong_);
+      exit(wrong_ != 0);
     }
     s = *at++;
     switch (*s) {
@@ -88,6 +97,21 @@ static int next(struct Ev *e) {
         return 1;
       }
       case 'p': snprintf(path, sizeof(path), "%s.ppm", s + 1), host_picture(path); break;
+      case '?':
+      case '!': {
+        static char said[ANSWER + 200];
+        int rc, want = -1;
+        if (*s == '?') {
+          want = atoi(s + 1);
+          while (*s && *s != ' ') ++s;
+        }
+        in_command = 1;
+        rc = rexx_do(s + 1, said);
+        in_command = 0;
+        if (want < 0 || rc != want) printf("%s -> %d %s\n", s + 1, rc, said);
+        if (want >= 0 && rc != want) printf("  but it should have been %d\n", want), ++wrong_;
+        break;
+      }
       case '=': {
         FILE *f = fopen(s + 1, "wb");
         int i;
@@ -115,7 +139,20 @@ int main(int argc, char **argv) {
     host_events = fuzz;
     for (;;) app_run(0); /* it may have been left */
   }
+  setvbuf(stdout, 0, _IOLBF, 0);
   at = argv + 2, end = argv + argc;
+  if (argc == 3 && argv[2][0] == '@') {
+    static char *lines[2000], text[100000];
+    FILE *f = fopen(argv[2] + 1, "r");
+    size_t n = f ? fread(text, 1, sizeof(text) - 1, f) : 0;
+    char *p = text;
+    int k = 0;
+    if (!n) return printf("there is no %s\n", argv[2] + 1), 2;
+    fclose(f);
+    for (; p && *p && k < 2000; p = strchr(p, '\n'), p = p ? *p = 0, p + 1 : 0)
+      if (*p != '\n' && *p != ';') lines[k++] = p;
+    at = lines, end = lines + k;
+  }
   host_events = next;
   app_run(argc > 1 && argv[1][0] != '-' ? argv[1] : 0);
   printf("left\n");

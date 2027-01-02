@@ -416,7 +416,6 @@ p2c64:	movem.l	%d2-%d7/%a2-%a6,-(%sp)
 	.balign	8
 masks:	.long	0x0000FFFF,0x0000FFFF, 0x00FF00FF,0x00FF00FF, 0x00000000,0xF0F0F0F0
 	.long	0x33333333,0x33333333, 0x55555555,0x55555555
-	.asciz	"$VER: NyxPaint 1.0 (2.1.2027)"
 	.balign	4
 
 	.bss

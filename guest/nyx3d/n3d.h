@@ -5,6 +5,8 @@
  *   build.c   freeforms and fractals, and everything as triangles
  *   motion.c  methods: what moves and bends the objects
  *   mat.c     materials, textures, mappings
+ *   patt.c    patterns: stone, cloth, boards, tiles, ...
+ *   library.c the materials that come with the program
  *   trace.c   the ray tracer
  *   render.c  whole pictures: antialiasing, effects, the quick solid view
  *   disk.c    scene files, OBJ, 3DS, DXF
@@ -203,15 +205,21 @@ struct Obj *pose_at(struct Obj *me, float frame, int make);  /* ME_BONES: the sk
 
 /* ---- materials ---- */
 
-enum { MF_COLOUR = 1, MF_BUMP = 2, MF_CLIP = 4, MF_ALONE = 8, MF_TILE = 16, MF_FLAT = 32, MF_ENV = 64, MF_SCOPE = 128, MF_MIRROR = 256 };
-/* the texture gives the colour, the bumps; its transparent colour is cut out; the ones before do not count; without end; unshaded; as a reflection; only where the texture is */
-enum { HC_NONE, HC_REPLACE, HC_CHECK, HC_WOOD, HC_MARBLE, HC_CLOUDS, HC_BRICK, HC_SPOTS, HC_FADE, HC_RINGS, NHC };
-enum { HB_NONE, HB_ROUGH, HB_WAVES, HB_DENTS, HB_BRICK, NHB };
+enum { MF_COLOUR = 1, MF_BUMP = 2, MF_CLIP = 4, MF_ALONE = 8, MF_TILE = 16, MF_FLAT = 32, MF_ENV = 64, MF_SCOPE = 128, MF_MIRROR = 256, MF_BASE = 512, MF_BOX = 1024 };
+/* the texture gives the colour, the bumps; its transparent colour is cut out; the ones before do not count; without end; unshaded; as a reflection; only where the texture is;
+ * every second one turned over; a colour of its own instead of that of the object; bricks: as the sides lie, not as the points of a mesh */
+enum { HC_NONE, HC_REPLACE, HC_CHECK, HC_WOOD, HC_MARBLE, HC_CLOUDS, HC_BRICK, HC_SPOTS, HC_FADE, HC_RINGS,
+       HC_GRANITE, HC_VEINS, HC_CRACKS, HC_CELLS, HC_MOSAIC, HC_STRATA, HC_RUST, HC_GRAIN, HC_STRIPES, HC_ZEBRA, HC_LEOPARD,
+       HC_PLAID, HC_WEAVE, HC_PLANKS, HC_PARQUET, HC_TILES, HC_HEX, HC_SCALES, HC_DOTS, /* these are flat */
+       HC_CAMO, HC_STARS, HC_FLAMES, HC_SAND, NHC }; /* the numbers are in scene files: new ones only at the end */
+enum { HB_NONE, HB_ROUGH, HB_WAVES, HB_DENTS, HB_BRICK,
+       HB_PATTERN, HB_GRAIN, HB_LUMPS, HB_CELLS, HB_CRACKS, HB_HAMMER, HB_RIPPLES, HB_RIBS, HB_WEAVE, HB_PLANKS, HB_PARQUET, HB_TILES, HB_HEX, HB_SCALES, NHB };
 enum { HS_NONE, HS_DEPTH, HS_ANGLE, HS_HOLES, HS_CIRCLE, NHS };
 extern const char *const hc_names[NHC], *const hb_names[NHB], *const hs_names[NHS];
 struct Mat {
   char name[24], file[PATH];
   u32 flags, rgb, cut;    /* rgb: the second colour, for the handlers. cut: the transparent colour */
+  u32 base, rgb3;         /* its own first colour, with MF_BASE; the third one, for some of the patterns */
   int spec, shine;        /* how small the highlight is, and how bright: 0..100 */
   int mirror, clear, bend, fog; /* 0..100; refraction in hundredths; how soon a clear thing gets dim */
   int bump, glow, glow_b; /* -100..100; 0..100 */
@@ -223,12 +231,30 @@ struct Mat {
   int used;
 };
 #define MAXMATS 128
-extern struct Mat mats[MAXMATS];
+#define MAT_TRY MAXMATS        /* one more, for the picture of a material that is not in the scene */
+extern struct Mat mats[MAXMATS + 1];
 extern int nmats, mat_now;
 void mats_default(void);
 int mat_add(const struct Mat *m); /* -1: full */
 int mat_find(const char *name);
 void mats_purge(void);      /* those without a mapping */
+u32 look_of(const struct Obj *o); /* the colour that it has without light, as far as one colour can tell */
+
+int patt_flat(int kind, int bumps);
+void flat_at(int map, int side, struct V p, float *u, float *v);
+float patt_colour(int kind, struct V p, float u, float v, float b, float *third);
+float patt_height(int kind, const struct Mat *m, struct V p, float u, float v);
+float patt_fine(int kind, int bumps);
+
+int lib_groups(void), lib_count(int group); /* the library: groups of materials */
+const char *lib_group(int group), *lib_name(int group, int i);
+void lib_get(int group, int i, struct Mat *m);
+int lib_find(const char *name, struct Mat *m); /* 0: there is none */
+void mat_texture(struct Mat *m, const struct Mat *from); /* takes over the pattern, the colours and the relief, not the gloss */
+int mat_use(const struct Mat *m);            /* its number in the scene, in which it may be already; -1: full */
+const char *mats_save(const char *name), *mats_load(const char *name); /* all of the scene; adds those of a file */
+const char *mat_picture(const struct Mat *m, u32 rgb, px *to, int w, int h); /* the texture as a picture that can be put side by side */
+
 struct Tex { char file[PATH]; int w, h, levels; px *p[12]; int clip; u32 uses; };
 int tex_get(const char *file, const char **trouble); /* -1: see trouble */
 u32 tex_at(const struct Tex *t, float u, float v, float size); /* size: of a pixel, in parts of the texture */

@@ -81,7 +81,7 @@ struct Disp {
 };
 extern struct Disp D;
 
-enum { EV_NONE, EV_MOVE, EV_DOWN, EV_UP, EV_KEY, EV_TICK, EV_ACTIVE };
+enum { EV_NONE, EV_MOVE, EV_DOWN, EV_UP, EV_KEY, EV_TICK, EV_ACTIVE, EV_PORT };
 enum { Q_SHIFT = 3, Q_CAPS = 4, Q_CTRL = 8, Q_ALT = 0x30, Q_LAMIGA = 0x40, Q_AMIGA = 0x80, Q_PAD = 0x100, Q_LMB = 0x4000, Q_RMB = 0x2000 };
 enum { KEY_UP = 0x100, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_F1, KEY_F10 = KEY_F1 + 9, KEY_HELP, KEY_WHEEL_UP, KEY_WHEEL_DOWN, KEY_DEL = 127, KEY_BS = 8, KEY_RET = 13, KEY_ESC = 27, KEY_TAB = 9 };
 struct Ev { int type, x, y, key, button, qual; };
@@ -109,8 +109,9 @@ int sys_slow(void);      /* whether display memory is much slower than other mem
 u8 **sys_back(void);     /* its planes, or 0 */
 void sys_flip(void);     /* shows it; D.plane and sys_back() trade places */
 void sys_palette(const u32 *rgb); /* all 256 colours of the display */
-int sys_event(struct Ev *e, int wait);
+int sys_event(struct Ev *e, int wait); /* wait: 2 in the main loop, where EV_PORT comes as well: something for rexx_poll */
 void sys_pointer(int which);
+void sys_clock(int *six); /* second, minute, hour, day, month, year */
 u32 sys_ticks(void);
 void sys_frame(void); /* wait for the next display frame */
 int sys_hz(void);
@@ -416,7 +417,9 @@ extern int scr_w;
 #define UI_PX 0x01000000u
 int enc_open(void);
 void enc_close(void);
-struct Enc { px *scr; int scr_w; u32 *hold; int hold_n; u32 pal[256]; };
+void enc_keep(void);   /* from now on only what is not on the display yet is sent there */
+void enc_forget(void); /* but something else has drawn on it, or the colours have changed: all is */
+struct Enc { px *scr; int scr_w; u32 *hold; int hold_n; px *prev; u32 *seen; u32 pal[256]; };
 void enc_swap(struct Enc *e); /* for a second display that is only memory */
 void enc_span(int y, int x0, int x1);
 void enc_palette(const u32 *rgb, int n); /* the display's colours have changed */

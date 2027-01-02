@@ -1124,5 +1124,6 @@ int reel_play(struct Reel *r, struct Playing *p) {
   mem_put(when);
   show_end(&s);
   sys_double(0);
+  enc_forget();
   return result;
 }

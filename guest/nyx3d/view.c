@@ -141,7 +141,27 @@ static void line2(int x0, int y0, int x1, int y1) { /* inside the window already
   int dx, dy, e, i, step, lo, hi;
   if (y0 > y1) i = x0, x0 = x1, x1 = i, i = y0, y0 = y1, y1 = i;
   dx = ABS(x1 - x0), dy = y1 - y0, step = x1 > x0 ? 1 : -1;
-  {
+  if (!overlay) { /* the whole window is being drawn: nothing to remember */
+    px *p = scr + y0 * scr_w + x0;
+    const px c = vc;
+    if (!dy) {
+      fill32(MIN(p, p + dx * step), dx + 1, c);
+    } else if (dx > dy) {
+      const int down = scr_w;
+      for (e = dx >> 1, i = dx + 1; i; --i) {
+        *p = c, p += step;
+        if (e < dy) e += dx, p += down;
+        e -= dy;
+      }
+    } else {
+      const int down = scr_w;
+      for (e = dy >> 1, i = dy + 1; i; --i) {
+        *p = c, p += down;
+        if (e < dx) e += dy, p += step;
+        e -= dx;
+      }
+    }
+  } else {
     px *row = scr + y0 * scr_w;
     lo = hi = x0;
     if (dx > dy) {
@@ -196,28 +216,24 @@ static void lines_for(const struct View *v) {
 }
 static void wire(struct V p, int down) {
   const struct V d = vsub(p, vw->e.o);
+  const float near = 0.01f;
   float x = vdot(d, vw->e.x), y = vdot(d, vw->e.y), z = 1;
   if (vw->e.flat) x = mid_x + x * scale_x, y = mid_y - y * scale_y;
   else {
-    const float near = vw->e.k > 0 ? 0.01f : 0.01f;
-    z = vdot(d, vw->e.z);
+    const struct V q = v3(x, y, vdot(d, vw->e.z)), from = last_p; /* as the eye sees them */
+    z = q.z;
+    if (z >= near) x = mid_x + x / z * scale_x, y = mid_y - y / z * scale_y;
     if (down && (z < near) != (last_z < near)) { /* cut where it goes through the plane of the eye */
-      const float f = (near * 1.01f - last_z) / (z - last_z);
-      const struct V m = vmix(last_p, p, f);
-      if (z < near) wire(m, 1);
-      else wire(m, 0), wire(p, 1);
-      last_p = p, last_z = z;
-      return;
-    }
-    if (z >= near) {
-      const float k = 1 / z;
-      x = mid_x + x * k * scale_x, y = mid_y - y * k * scale_y;
-    }
-    if (down && z < near) down = 0;
-    last_p = p;
+      const float f = clampf((near - from.z) / (q.z - from.z), 0, 1);
+      const float cx = clampf(mid_x + (from.x + (q.x - from.x) * f) / near * scale_x, -1e7f, 1e7f), cy = clampf(mid_y - (from.y + (q.y - from.y) * f) / near * scale_y, -1e7f, 1e7f);
+      if (z < near) x = cx, y = cy;
+      else last_x = cx, last_y = cy;
+    } else if (z < near) down = 0;
+    last_p = q;
   }
+  x = clampf(x, -1e7f, 1e7f), y = clampf(y, -1e7f, 1e7f);
   if (down) clip_line(last_x, last_y, x, y);
-  last_x = clampf(x, -1e7f, 1e7f), last_y = clampf(y, -1e7f, 1e7f), last_z = z;
+  last_x = x, last_y = y, last_z = z;
 }
 
 /* ---- over the window ---- */

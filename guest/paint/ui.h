@@ -74,10 +74,14 @@ enum { OK = 1, CANCEL = 2 };
 #define CUSTOM(x, y, w, h, id, draw, event) {GD_CUSTOM, x, y, w, h, 0, id, 0, 0, 0, 0, draw, event}
 #define OK_CANCEL(w, y) BUTTON(2, y, 14, "OK", OK), BUTTON((w) - 18, y, 16, "Cancel", CANCEL)
 int ui_run(struct Panel *p);
+extern void (*ui_opens)(void); /* before anything is shown over the display */
 void ui_redraw(struct Panel *p);
 struct Rect gad_rect(const struct Panel *p, const struct Gad *g);
 void gad_draw(struct Panel *p, struct Gad *g);
 
+/* A script may have answers ready: then nothing is asked, and nothing stops to tell something. */
+struct Answers { int on; const char *file; int n[4], nn, at; int keep; char told[200]; int failed; }; /* keep: the format of the screen */
+extern struct Answers AN;
 int ui_ask(const char *text, const char *ok, const char *cancel); /* lines are separated by \n; cancel may be 0 */
 void ui_tell(const char *text);
 int ui_number(const char *title, const char *label, int *v, int lo, int hi);

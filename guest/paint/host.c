@@ -208,6 +208,7 @@ int sys_event(struct Ev *e, int wait) {
 }
 void sys_pointer(int which) { (void)which; }
 u32 sys_ticks(void) { return host_caged ? ++host_time : host_time; } /* wild runs: so that long work is interrupted */
+void sys_clock(int *t) { t[0] = 30, t[1] = 20, t[2] = 10, t[3] = 2, t[4] = 1, t[5] = 2027; }
 void sys_frame(void) { ++host_time; }
 int sys_hz(void) { return 50; }
 #include "hostfont.h"
@@ -331,3 +332,15 @@ void audio_put(const s16 *p) {
 }
 void audio_stop(void) {}
 void audio_close(void) {}
+
+/* ---- ARexx: what scripts would send is given to rexx_do directly ---- */
+
+#include "rexx.h"
+int port_open(const char *name) { return (void)name, 0; }
+void port_close(void) {}
+int port_get(char *line, int room) { return (void)line, (void)room, 0; }
+void port_reply(int rc, const char *result) { (void)rc, (void)result; }
+const char *port_start(const char *script) { return (void)script, "There is no ARexx here."; }
+int port_ended(int *rc, int *why) { return (void)rc, (void)why, 0; }
+const char *port_name(void) { return ""; }
+void sys_front(int front) { (void)front; }

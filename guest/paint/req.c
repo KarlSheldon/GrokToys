@@ -470,6 +470,7 @@ void req_symmetry(void) {
 }
 
 int req_size(const char *title, int *w, int *h, int max_w, int max_h) {
+  if (AN.on && AN.nn == 2) return *w = CLAMP(AN.n[0], 1, max_w), *h = CLAMP(AN.n[1], 1, max_h), 1;
   int a = *w, b = *h;
   struct Gad g[] = {NUMBER(18, 4, 14, "Width", &a, 1, max_w), NUMBER(18, 18, 14, "Height", &b, 1, max_h), OK_CANCEL(44, 36)};
   struct Panel p = {title, 44, 52, g, COUNT(g), 0, 0, 0, 0, 0, 0};
@@ -600,6 +601,7 @@ void req_anim(void) {
 }
 
 int req_span(const char *title, int *from, int *to) {
+  if (AN.on && AN.nn == 2) return *from = CLAMP(AN.n[0], 1, nframes), *to = CLAMP(AN.n[1], *from, nframes), 1;
   int a = *from, b = *to;
   struct Gad g[] = {NUMBER(24, 4, 12, "From frame", &a, 1, nframes), NUMBER(24, 18, 12, "To frame", &b, 1, nframes), OK_CANCEL(42, 36)};
   struct Panel p = {title, 42, 52, g, COUNT(g), 0, 0, 0, 0, 0, 0};

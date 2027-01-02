@@ -20,6 +20,7 @@ constexpr const char* kDemoMarker = "S/AAA-BoingDemo";
 constexpr const char* kPaintMarker = "S/AAA-NyxPaint";
 constexpr const char* kPlayMarker = "S/AAA-NyxPlay";
 constexpr const char* kModelMarker = "S/AAA-Nyx3D";
+constexpr const char* kScriptMarker = "S/AAA-NyxScripts";
 constexpr const char* kPatchMarker = "S/AAA-NyxPatch";
 constexpr const char* kPcMarker = "S/AAA-PCShare";
 constexpr const char* kCdMarker = "S/AAA-CDROM";
@@ -135,6 +136,9 @@ bool replace_known(FfsVolume& vol, const char* path, const std::vector<uint8_t>&
       {"NyxPaint", 299476, 0xC363B854FAE7CFA2ull},  // without NyxAnim and PDF
       {"NyxPaint", 335528, 0x2DCAEA6C82E202E4ull},  // without the toolbox of coloured pictures and the wheel
       {"NyxPlay", 224372, 0xD0851EFC2073F790ull},  // without the toolbox of coloured pictures and the wheel
+      {"NyxPaint", 345036, 0xA61213B65A8BCD98ull},  // without ARexx and sound
+      {"NyxPlay", 232824, 0x1AC02349E013E71Aull},  // without sound
+      {"Nyx3D", 529236, 0xDA503D2AA1C6247Aull},  // without scripts, the library and most file formats
       {"L/pc-handler", 1012, 0x3243341322FEA7C7ull},  // needed a 68020
       {"Libs/68060.library", 1316, 0x9F2A668A7029D94Bull},  // called a 68030 a 68060
   };
@@ -157,7 +161,8 @@ void update_files(FfsVolume& vol, AaaDiskReport& report) {
   const bool library = replace_known(vol, "Libs/68060.library", build_68060_library());
   const bool paint = replace_known(vol, "NyxPaint", nyx_paint());
   const bool play = replace_known(vol, "NyxPlay", nyx_play());
-  if (!demo && !library && !paint && !play) return;
+  const bool model = replace_known(vol, "Nyx3D", nyx_3d());
+  if (!demo && !library && !paint && !play && !model) return;
   vol.commit();
   report.applied = true;
   if (demo) {
@@ -171,6 +176,10 @@ void update_files(FfsVolume& vol, AaaDiskReport& report) {
   if (play) {
     report.added.push_back("NyxPlay");
     report.message += "; NyxPlay updated";
+  }
+  if (model) {
+    report.added.push_back("Nyx3D");
+    report.message += "; Nyx3D updated";
   }
   if (library) {
     report.added.push_back("Libs/68060.library");
@@ -194,6 +203,23 @@ void add_program(FfsVolume& vol, AaaDiskReport& report, const char* marker, cons
   report.added.insert(report.added.end(), added.begin(), added.end());
   report.applied = true;
   report.message += "; " + name + " " + what + " added";
+}
+
+// Examples for ARexx and RPL, once.
+void add_scripts(FfsVolume& vol, AaaDiskReport& report) {
+  if (!vol.bitmap_valid() || vol.find(kScriptMarker)) return;
+  const auto now = amiga_now();
+  std::string note = "GrokToys added these example scripts for NyxPaint and Nyx3D:\n";
+  for (const auto& [path, text] : nyx_scripts()) {
+    if (!vol.add_file(path, text, 0, now)) continue;
+    report.added.push_back(path);
+    note += "  SYS:" + path + "\n";
+  }
+  note += "You can delete them. Delete this file to get them again at the next start.\n";
+  vol.add_file(kScriptMarker, {note.begin(), note.end()}, 0, now);
+  vol.commit();
+  report.applied = true;
+  report.message += "; example scripts added";
 }
 
 // The CD-ROM drive as CD0:, once, also on disks that an earlier version set up.
@@ -357,6 +383,7 @@ AaaDiskReport patch_workbench_disk_for_aaa(const std::string& hdf_path) {
         vol.add_file("Nyx3D-Demo.n3d.info", nyx_3d_demo_icon(), 0, amiga_now());
       }
       add_program(vol, report, kModelMarker, "Nyx3D", "3D program", nyx_3d(), nyx_3d_icon());
+      add_scripts(vol, report);
     } catch (const std::exception& e) {
       report.message += std::string("; NyxPaint, NyxPlay or Nyx3D not added: ") + e.what();
     }

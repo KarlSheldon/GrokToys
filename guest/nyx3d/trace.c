@@ -476,7 +476,7 @@ static int maps_of(const struct Obj *level, int room) { /* of the outer levels f
   if (!maps_of(level->up, room)) return 0;
   for (c = level->sub; c; c = c->next) {
     struct Map *m = &map[nmap];
-    if (c->type != T_MAP || c->flags & F_GHOST || c->mat < 0 || c->mat >= nmats) continue;
+    if (c->type != T_MAP || c->flags & F_GHOST || c->mat < 0 || (c->mat >= nmats && c->mat != MAT_TRY)) continue;
     if (nmap >= room) return 0;
     if (!minv(&c->at, &m->inv)) continue;
     m->o = c, m->m = &mats[c->mat];

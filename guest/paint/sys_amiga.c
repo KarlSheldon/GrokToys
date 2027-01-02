@@ -6,6 +6,7 @@
  * front, a vertical blank server points Monica at our own bitmap.
  */
 #include "paint.h"
+#include "rexx.h"
 #include "sound.h"
 
 #define L(p, o) (*(u32 *)((u8 *)(p) + (o)))
@@ -568,6 +569,8 @@ static int get_event(struct Ev *e) {
   return 0;
 }
 
+static u8 *ports; /* the ARexx port */
+static int port_waits(void);
 int sys_event(struct Ev *e, int wait) {
   for (;;) {
     if (have_kept) {
@@ -594,12 +597,23 @@ int sys_event(struct Ev *e, int wait) {
       e->key = e->button = e->qual = 0;
       return 1;
     }
+    if (wait == 2 && port_waits()) return e->type = EV_PORT, 1;
     if (!wait || !window) return 0;
-    CALL(SysBase, -318, sig | 1u << B(L(window, 86), 15)); /* Wait */
+    CALL(SysBase, -318, sig | 1u << B(L(window, 86), 15) | (wait == 2 && ports ? 1u << B(ports, 15) : 0)); /* Wait */
   }
 }
 
 u32 sys_ticks(void) { return frames_seen; }
+void sys_clock(int *t) {
+  u32 at[3] = {0, 0, 0}; /* days since 1978, minutes, 1/50 seconds */
+  int d, m, y;
+  static const u8 len[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  CALL(dos, -192, 0, U(at)); /* DateStamp */
+  t[0] = (int)(at[2] / 50), t[1] = (int)(at[1] % 60), t[2] = (int)(at[1] / 60);
+  for (d = (int)at[0], y = 1978; d >= 365 + (y % 4 == 0); ++y) d -= 365 + (y % 4 == 0);
+  for (m = 0; d >= len[m] + (m == 1 && y % 4 == 0); ++m) d -= len[m] + (m == 1 && y % 4 == 0);
+  t[3] = d + 1, t[4] = m + 1, t[5] = y;
+}
 void sys_frame(void) {
   const u32 at = frames_seen;
   while (frames_seen == at) CALL(SysBase, -318, sig);
@@ -702,6 +716,157 @@ void audio_close(void) {
   if (A.port) CALL(SysBase, -672, 0, 0, 0, 0, U(A.port)); /* DeleteMsgPort */
   if (A.chip) CALL(SysBase, -210, AUDIO_BLOCKS * AUDIO_BLOCK * 4, 0, 0, 0, 0, U(A.chip));
   A.ctl = A.chip = 0, A.port = 0;
+}
+
+static void *library(const char *name, int v);
+/* ---- ARexx ----
+ * One message port for all: commands that come to its public names (the others share the list of its messages by passing
+ * them on), and the scripts that we have sent to REXX and that come back at their end. */
+
+#define RM_ACTION 28
+#define RM_RESULT1 32
+#define RM_RESULT2 36
+#define RM_ARGS 40
+static u8 *alias[2];          /* more public ports: each gives a signal to the same task, and is looked through as well */
+static int nalias, started;   /* scripts that are still running */
+static void *rexxlib;
+static u8 *command_msg, *ended_msg;
+static char port_names[3][24];
+
+static u8 *port_new(char *name, const char *base) {
+  u8 *const p = (u8 *)CALL(SysBase, -666); /* CreateMsgPort */
+  int i;
+  if (!p) return 0;
+  CALL(SysBase, -132); /* Forbid */
+  for (i = 1; i < 100; ++i) {
+    str_num(str_add(str_add(name, base), "."), i);
+    if (!CALL(SysBase, -390, 0, 0, 0, 0, 0, U(name))) break; /* FindPort */
+  }
+  L(p, 10) = U(name), B(p, 9) = 0;
+  CALL(SysBase, -354, 0, 0, 0, 0, 0, U(p)); /* AddPort */
+  CALL(SysBase, -138);                      /* Permit */
+  return p;
+}
+int port_open(const char *base) {
+  if (!rexxlib) rexxlib = library("rexxsyslib.library", 0);
+  if (!rexxlib) return 0;
+  if (!ports) return (ports = port_new(port_names[0], base)) != 0;
+  if (nalias < COUNT(alias) && (alias[nalias] = port_new(port_names[nalias + 1], base)) != 0) {
+    u8 *const a = alias[nalias++];
+    CALL(SysBase, -336, B(a, 15)); /* FreeSignal: it uses that of the first one */
+    B(a, 15) = B(ports, 15);
+  }
+  return 1;
+}
+const char *port_name(void) { return port_names[0]; }
+static int port_waits(void) {
+  int i;
+  if (!ports) return 0;
+  if (L(ports, 20) != U(ports) + 24) return 1;
+  for (i = 0; i < nalias && L(alias[i], 20) == U(alias[i]) + 24; ++i) {}
+  return i < nalias;
+}
+static u8 *port_message(void) {
+  u8 *m = (u8 *)CALL(SysBase, -372, 0, 0, 0, 0, U(ports)); /* GetMsg */
+  int i;
+  for (i = 0; i < nalias && !m; ++i) m = (u8 *)CALL(SysBase, -372, 0, 0, 0, 0, U(alias[i]));
+  return m;
+}
+static void script_back(u8 *m) {
+  CALL(rexxlib, -132, L(m, RM_ARGS), 0, 0, 0, L(m, RM_ARGS)); /* DeleteArgstring */
+  CALL(rexxlib, -150, 0, 0, 0, 0, U(m));          /* DeleteRexxMsg */
+  --started;
+}
+static void command_back(u8 *m, int rc, const char *result) {
+  L(m, RM_RESULT1) = (u32)rc;
+  L(m, RM_RESULT2) = rc || !(L(m, RM_ACTION) & 1u << 17) ? 0 : CALL(rexxlib, -126, (u32)str_len(result), 0, 0, 0, U(result)); /* CreateArgstring */
+  CALL(SysBase, -378, 0, 0, 0, 0, 0, U(m)); /* ReplyMsg */
+}
+int port_get(char *line, int room) {
+  int i;
+  u8 *m;
+  const char *s;
+  if (!ports || command_msg || ended_msg || !(m = port_message())) return 0;
+  if (B(m, 8) == 7) { /* NT_REPLYMSG: a script is over */
+    ended_msg = m;
+    return 0;
+  }
+  s = (const char *)L(m, RM_ARGS);
+  for (i = 0; s && s[i] && i < room - 1; ++i) line[i] = s[i];
+  line[i] = 0;
+  command_msg = m;
+  return 1;
+}
+void port_reply(int rc, const char *result) {
+  if (command_msg) command_back(command_msg, rc, result);
+  command_msg = 0;
+}
+int port_ended(int *rc, int *why) {
+  if (!ended_msg) return 0;
+  *rc = (int)L(ended_msg, RM_RESULT1), *why = *rc ? (int)L(ended_msg, RM_RESULT2) : 0;
+  script_back(ended_msg);
+  ended_msg = 0;
+  return 1;
+}
+static int to_rexx(u8 *m) { /* 0: nobody is there */
+  u32 p;
+  CALL(SysBase, -132);
+  p = CALL(SysBase, -390, 0, 0, 0, 0, 0, U("REXX"));
+  if (p) CALL(SysBase, -366, 0, 0, 0, 0, p, U(m)); /* PutMsg */
+  CALL(SysBase, -138);
+  return p != 0;
+}
+const char *port_start(const char *script) {
+  static const u32 end[1];
+  u8 *m;
+  int i;
+  if (!ports) return "There is no ARexx port.";
+  m = (u8 *)CALL(rexxlib, -144, U(port_names[0]), 0, 0, 0, U(ports), U("rexx")); /* CreateRexxMsg: its commands come to us */
+  if (!m || !(L(m, RM_ARGS) = CALL(rexxlib, -126, (u32)str_len(script), 0, 0, 0, U(script)))) return no_memory;
+  L(m, RM_ACTION) = 0x01000000; /* RXCOMM */
+  if (!to_rexx(m)) { /* RexxMast is not running: start it */
+    CALL(dos, -606, 0, U("Run <NIL: >NIL: SYS:System/RexxMast"), U(end)); /* SystemTagList */
+    for (i = 0; i < 40; ++i) {
+      if (to_rexx(m)) break;
+      CALL(dos, -198, 0, 5); /* Delay */
+    }
+    if (i == 40) {
+      ++started, script_back(m);
+      return "ARexx is not running, and\nSYS:System/RexxMast cannot be started.";
+    }
+  }
+  ++started;
+  return 0;
+}
+static void port_gone(u8 *p) {
+  CALL(SysBase, -360, 0, 0, 0, 0, 0, U(p)); /* RemPort */
+  L(p, 10) = 0;
+}
+void port_close(void) {
+  int i, k;
+  u8 *m;
+  if (!ports) return;
+  port_reply(RC_FATAL, "");
+  port_gone(ports);
+  for (i = 0; i < nalias; ++i) port_gone(alias[i]);
+  if (ended_msg) script_back(ended_msg), ended_msg = 0;
+  for (k = 0; k < 100; ++k) { /* scripts end when their commands find nobody; not for ever, as they can do other things as well */
+    while ((m = port_message()) != 0)
+      if (B(m, 8) == 7) script_back(m);
+      else command_back(m, RC_FATAL, "");
+    if (started <= 0) break;
+    CALL(dos, -198, 0, 2);
+  }
+  for (i = 0; i < nalias; ++i) {
+    B(alias[i], 15) = 0xFF; /* the signal is not its own */
+    CALL(SysBase, -672, 0, 0, 0, 0, U(alias[i]));
+  }
+  if (started <= 0) CALL(SysBase, -672, 0, 0, 0, 0, U(ports)); /* DeleteMsgPort */
+  else B(ports, 14) = 2; /* PA_IGNORE: it stays for the script that is still running */
+  ports = 0, nalias = started = 0;
+}
+void sys_front(int front) {
+  if (screen) CALL(intuition, front ? -252 : -246, 0, 0, 0, 0, U(screen));
 }
 
 /* ---- files ---- */
@@ -844,7 +1009,15 @@ int font_open(const char *name, int size) {
   u32 attr[2];
   u8 *f;
   if (font && now_size == size && str_same(now, name)) return 1;
-  attr[0] = U(name);
+  {
+    static char full[52];
+    const int n = MIN(str_len(name), 44);
+    int i;
+    for (i = 0; i < n; ++i) full[i] = name[i];
+    full[n] = 0;
+    if (n < 5 || !str_same(full + n - 5, ".font")) str_add(full + n, ".font");
+    attr[0] = U(full);
+  }
   attr[1] = (u32)size << 16;
   f = diskfont ? (u8 *)CALL(diskfont, -30, 0, 0, 0, 0, U(attr)) : (u8 *)CALL(gfx, -72, 0, 0, 0, 0, U(attr));
   if (!f) {
@@ -988,6 +1161,7 @@ out:
   {
     void *const libs[] = {lib68060, diskfont, keymap, dos, gfx, intuition};
     int i;
+    if (rexxlib) CALL(SysBase, -414, 0, 0, 0, 0, 0, U(rexxlib));
     for (i = 0; i < COUNT(libs); ++i)
       if (libs[i]) CALL(SysBase, -414, 0, 0, 0, 0, 0, U(libs[i])); /* CloseLibrary */
   }

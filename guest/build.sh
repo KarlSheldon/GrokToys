@@ -17,6 +17,7 @@ $CC $FLAGS -c scsi64.c -o "$OUT/d.o"
 $CC $FLAGS -c memory.c -o "$OUT/a.o"
 $CC $FLAGS -c romtag.S -o "$OUT/r.o"
 m68k-linux-gnu-ld -T module.ld "$OUT/r.o" "$OUT/m.o" "$OUT/d.o" "$OUT/a.o" -o "$OUT/m.elf"
+python3 ../paint/dbcc.py "$OUT/m.elf"
 m68k-linux-gnu-objcopy -O binary "$OUT/m.elf" "$OUT/m.bin"
 python3 - "$OUT/m.bin" ../../src/host/aaa_modes_module.inc <<'PY'
 import sys
@@ -56,6 +57,7 @@ $CC -m68060 -O2 -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -nostd
 $CC -m68060 -c start.S -o "$OUT/s.o"
 m68k-linux-gnu-ld -q -Ttext=0 -e _start --no-warn-rwx-segments "$OUT/s.o" "$OUT/b.o" \
   "$($CC -m68060 -print-libgcc-file-name)" -o "$OUT/b.elf"
+python3 ../paint/dbcc.py "$OUT/b.elf"
 python3 elf2hunk.py "$OUT/b.elf" "$OUT/AAABoing"
 python3 icon.py "$OUT/AAABoing.info"
 cat > "$OUT/inc.py" <<'PY'
@@ -78,7 +80,7 @@ cd ../paint
 PAINT="-m68020-60 -O2 -fno-math-errno -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -nostdlib -fno-strict-aliasing
   -Wall -Wextra -Wno-array-bounds -fno-tree-loop-distribute-patterns"
 $CC -m68060 -c start.S -o "$OUT/p_start.o"
-for f in core shape brush anim iff pics encode reel sound midi ui reqsound format req app play sys_amiga; do
+for f in core shape brush anim iff pics encode reel sound midi ui reqsound rexx format req app play sys_amiga; do
   $CC $PAINT -c $f.c -o "$OUT/p_$f.o"
 done
 link() { # NAME OBJECTS
@@ -87,26 +89,27 @@ link() { # NAME OBJECTS
   for f in "$@"; do OBJ="$OBJ $OUT/p_$f.o"; done
   m68k-linux-gnu-ld -q -Ttext=0 -e _start --no-warn-rwx-segments $OBJ \
     "$($CC -m68020-60 -print-libgcc-file-name)" -o "$OUT/$name.elf"
+  python3 ../paint/dbcc.py "$OUT/$name.elf"
   python3 ../boing/elf2hunk.py "$OUT/$name.elf" "$OUT/$name"
 }
-link NyxPaint core shape brush anim iff pics encode reel sound midi ui reqsound format req app sys_amiga
+link NyxPaint core shape brush anim iff pics encode reel sound midi ui reqsound rexx format req app sys_amiga
 link NyxPlay core shape brush anim iff pics encode reel sound midi ui play sys_amiga
 python3 icon.py "$OUT/NyxPaint.info"
 python3 icon.py "$OUT/NyxPlay.info" play
 python3 "$OUT/inc.py" ../../src/host/nyx_paint.inc paint kNyxPaint="$OUT/NyxPaint" kNyxPaintIcon="$OUT/NyxPaint.info" \
-  kNyxPlay="$OUT/NyxPlay" kNyxPlayIcon="$OUT/NyxPlay.info"
+  kNyxPlay="$OUT/NyxPlay" kNyxPlayIcon="$OUT/NyxPlay.info" kRosette=examples/Rosette.rexx
 
 # The 3D program. Its tests for the PC: nyx3d/run.sh
 cd ../nyx3d
 $CC -m68060 -c fast64.S -o "$OUT/p_fast64.o"
-for f in main3 icons3 view req3 out3 vec scene build motion mat trace render disk form3 real3; do
+for f in main3 icons3 view req3 out3 vec scene build motion mat patt library trace render disk form3 real3 rpl rplui; do
   $CC $PAINT -c $f.c -o "$OUT/p_$f.o"
 done
-link Nyx3D main3 icons3 view req3 out3 vec scene build motion mat trace render disk form3 real3 core shape brush anim iff pics encode reel sound midi ui reqsound format sys_amiga fast64
+link Nyx3D main3 icons3 view req3 out3 vec scene build motion mat patt library trace render disk form3 real3 rpl rplui core shape brush anim iff pics encode reel sound midi ui reqsound rexx format sys_amiga fast64
 python3 ../paint/icon.py "$OUT/Nyx3D.info" model
 python3 ../paint/icon.py "$OUT/demo.info" scene
 python3 "$OUT/inc.py" ../../src/host/nyx_3d.inc nyx3d kNyx3D="$OUT/Nyx3D" kNyx3DIcon="$OUT/Nyx3D.info" \
-  kNyx3DDemo=demo.n3d kNyx3DDemoIcon="$OUT/demo.info"  # the scene: test3 scene demo.n3d
+  kNyx3DDemo=demo.n3d kNyx3DDemoIcon="$OUT/demo.info" kDomino=examples/Domino.rexx kStairs=examples/Stairs.rpl  # the scene: test3 scene demo.n3d
 
 # What starts after SetPatch: the mouse wheel. For every Amiga, so for the 68000
 cd ../nyxpatch
@@ -114,6 +117,7 @@ $CC -m68000 -Os -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -nostd
 $CC -m68000 -c start.S -o "$OUT/nps.o"
 m68k-linux-gnu-ld -q -Ttext=0 -e _start --no-warn-rwx-segments "$OUT/nps.o" "$OUT/np.o" \
   "$($CC -m68000 -print-libgcc-file-name)" -o "$OUT/nyxpatch.elf"
+python3 ../paint/dbcc.py "$OUT/nyxpatch.elf"
 python3 ../boing/elf2hunk.py "$OUT/nyxpatch.elf" "$OUT/NyxPatch"
 python3 "$OUT/inc.py" ../../src/host/nyx_patch.inc nyxpatch kNyxPatch="$OUT/NyxPatch"
 
@@ -122,5 +126,6 @@ cd ../pcshare
 $CC -m68000 -Os -ffreestanding -fno-builtin -fomit-frame-pointer -fno-pic -nostdlib -Wall -Wextra -Wno-array-bounds -fno-tree-loop-distribute-patterns -c handler.c -o "$OUT/h.o"
 $CC -m68000 -c start.S -o "$OUT/hs.o"
 m68k-linux-gnu-ld -q -Ttext=0 -e _start --no-warn-rwx-segments "$OUT/hs.o" "$OUT/h.o" -o "$OUT/handler.elf"
+python3 ../paint/dbcc.py "$OUT/handler.elf"
 python3 ../boing/elf2hunk.py "$OUT/handler.elf" "$OUT/pc-handler"
 python3 "$OUT/inc.py" ../../src/host/pc_handler.inc pcshare kPcHandler="$OUT/pc-handler"

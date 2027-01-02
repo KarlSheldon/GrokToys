@@ -5,6 +5,7 @@
  *   HEAD  version (1), frames, frames in a second, current frame
  *   REND  the settings for pictures
  *   MATS  number of materials, and each of them
+ *   MATX  number of materials, how many numbers there are for each, and those: what came later
  *   SOUN  the file with the sound, its loudness, the frame where it begins, 1 to repeat it; not when there is none
  *   TREE  the objects: what it is, its name, place and points, the number of things in it, then those
  * A reader takes as many numbers as a chunk has, so that later versions can add some.
@@ -94,6 +95,15 @@ static void io_mat(struct Pipe *f, struct Mat *m) {
   }
 }
 
+static void io_more(struct Pipe *f, struct Mat *m, int n) { /* what the first version did not have yet */
+  int i, skipped;
+  struct Mat *const k = m;
+  int *const v[] = {(int *)&k->base, (int *)&k->rgb3};
+  for (i = 0; i < n && !f->bad; ++i) io32(f, i < COUNT(v) ? v[i] : &skipped);
+  m->base &= RGB_MASK, m->rgb3 &= RGB_MASK;
+}
+#define MORE 2
+
 static int objects_left;
 static int io_obj(struct Pipe *f, struct Obj **at, int depth) { /* with all in it; 0: no memory or a bad file */
   struct Obj *o = *at, *c;
@@ -166,6 +176,9 @@ int scene_pack(struct Out *o) {
   chunk_end(o, at), at = chunk(o, "MATS");
   w32(o, (u32)nmats);
   for (i = 0; i < nmats; ++i) io_mat(&f, &mats[i]);
+  chunk_end(o, at), at = chunk(o, "MATX");
+  w32(o, (u32)nmats), w32(o, MORE);
+  for (i = 0; i < nmats; ++i) io_more(&f, &mats[i], MORE);
   if (with_sound && *SND.file) chunk_end(o, at), at = chunk(o, "SOUN"), io_sound(&f, &SND);
   chunk_end(o, at), at = chunk(o, "TREE");
   objects_left = 0x7FFFFFFF;
@@ -198,7 +211,12 @@ const char *scene_unpack(const u8 *d, int n, int insert) {
     else if (id == r32((const u8 *)"MATS")) {
       io32(&f, &ngot);
       if (ngot < 0 || ngot > MAXMATS) ok = 0, ngot = 0;
-      for (i = 0; i < ngot && !f.bad; ++i) io_mat(&f, &got[i]);
+      for (i = 0; i < ngot && !f.bad; ++i) io_mat(&f, &got[i]), got[i].base = got[i].rgb3 = 0;
+      ok &= !f.bad;
+    } else if (id == r32((const u8 *)"MATX")) {
+      int n2 = 0, each = 0;
+      io32(&f, &n2), io32(&f, &each);
+      for (i = 0; i < n2 && i < ngot && each > 0 && !f.bad; ++i) io_more(&f, &got[i], each);
       ok &= !f.bad;
     } else if (id == r32((const u8 *)"SOUN")) {
       io_sound(&f, &snd);
@@ -215,14 +233,7 @@ const char *scene_unpack(const u8 *d, int n, int insert) {
   }
   if (insert) { /* next to what is there, with its materials; those that are the same are not taken twice */
     for (i = 0; i < ngot; ++i) {
-      const int k = mat_find(got[i].name);
-      to[i] = k;
-      if (k >= 0) {
-        struct Mat a = mats[k];
-        a.tex = got[i].tex, a.used = got[i].used;
-        if (!same_longs((const u32 *)(void *)&a.flags, (const u32 *)(void *)&got[i].flags, 4) || a.col != got[i].col || a.mirror != got[i].mirror || a.clear != got[i].clear || !str_same(a.file, got[i].file)) to[i] = -1;
-      }
-      if (to[i] < 0) to[i] = mat_add(&got[i]);
+      to[i] = mat_use(&got[i]);
       if (to[i] < 0) to[i] = 0;
     }
     for (o = tree_; o; o = obj_walk(o, tree_))
@@ -264,6 +275,51 @@ const char *scene_save(const char *name) {
   }
   return out_file(&o, name);
 }
+/* A library of materials is a scene without objects. */
+const char *mats_save(const char *name) {
+  struct Out o = {0, 0, 0, 0};
+  struct Pipe f = {0, 0, 0, 0};
+  u32 form, at;
+  int i;
+  f.out = &o;
+  form = chunk(&o, "FORM"), w32(&o, r32((const u8 *)"NY3D"));
+  at = chunk(&o, "MATS"), w32(&o, (u32)nmats);
+  for (i = 0; i < nmats; ++i) io_mat(&f, &mats[i]);
+  chunk_end(&o, at), at = chunk(&o, "MATX"), w32(&o, (u32)nmats), w32(&o, MORE);
+  for (i = 0; i < nmats; ++i) io_more(&f, &mats[i], MORE);
+  chunk_end(&o, at), chunk_end(&o, form);
+  if (o.bad) return mem_put(o.p), no_memory;
+  return out_file(&o, name);
+}
+const char *mats_load(const char *name) { /* of a library or of a whole scene */
+  static struct Mat got;
+  int n, left, count = 0, more = 0, each = 0, i, full = 0;
+  u8 *const d = file_read(name, &n);
+  const u8 *p = d, *end = d + n, *at1 = 0, *at2 = 0;
+  struct Pipe f = {0, 0, 0, 0}, g = {0, 0, 0, 0};
+  if (!d) return "The file cannot be read.";
+  if (n < 12 || r32(d) != r32((const u8 *)"FORM") || r32(d + 8) != r32((const u8 *)"NY3D")) return mem_put(d), "There are no materials of Nyx3D in it.";
+  for (p += 12; end - p >= 8; p += left) {
+    const u32 size = r32(p + 4);
+    if (size > (u32)(end - p - 8)) return mem_put(d), file_cut;
+    left = (int)size;
+    if (r32(p) == r32((const u8 *)"MATS")) at1 = p + 8, f.p = at1, f.left = left;
+    else if (r32(p) == r32((const u8 *)"MATX")) at2 = p + 8, g.p = at2, g.left = left;
+    p += 8;
+  }
+  if (at1) io32(&f, &count);
+  if (at2) io32(&g, &more), io32(&g, &each);
+  if (!at1 || count < 1 || count > MAXMATS) return mem_put(d), "There are no materials of Nyx3D in it.";
+  for (i = 0; i < count && !f.bad; ++i) {
+    io_mat(&f, &got), got.base = got.rgb3 = 0;
+    if (i < more && each > 0) io_more(&g, &got, each);
+    if (!f.bad && !g.bad && mat_use(&got) < 0) full = 1;
+  }
+  mem_put(d);
+  ++scene_changed;
+  return f.bad || g.bad ? file_cut : full ? "There is no room for all of its materials." : 0;
+}
+
 int is_scene(const char *name) {
   u8 b[12];
   const int f = f_open(name, 0), n = f ? f_read(f, b, 12) : 0;

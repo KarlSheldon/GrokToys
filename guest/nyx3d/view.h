@@ -63,7 +63,9 @@ int req_colour(const char *title, u32 *rgb);
 
 int req_object(struct Obj *o);   /* what it is; 1: changed */
 int req_place(struct V *move, struct V *turn_, struct V *size, int *about_cursor);
-int req_materials(void);         /* 1: lay mat_now on the selection */
+int req_materials(void), req_library(void); /* 1: lay mat_now on the selection */
+void req_texture(void);          /* one as a picture, into a file */
+const char *texture_save(const char *name, const struct Mat *m, u32 rgb, int w, int h);
 int req_render(void), req_effects3(void), req_background(void);
 int req_keys(struct Obj *me);    /* 1: changed */
 int req_time(void);
@@ -83,11 +85,14 @@ extern int out_w, out_h, out_depth;
 enum { PIC_RENDER, PIC_VIEW, PIC_SHOW, PIC_SAVE_IFF, PIC_SAVE_PNG, PIC_SAVE_JPEG, PIC_SAVE_PDF, PIC_BRUSH, PIC_COPY, PIC_ANIM, PIC_PLAY, PIC_SAVE_ANIM, PIC_NUMBERED, PIC_DISPLAY };
 void picture_do(int what);
 void picture_free(void);
+const char *render_to(const char *name, int from, int to, int as, int quality); /* for scripts: nothing is asked */
+const char *render_anim_to(const char *name, int from, int to, int format);
 int design_open(const struct Mode *m, int w, int h, int depth); /* the display for working */
 void design_colours(void);
 
 /* ---- main3.c ---- */
 
+extern u32 new_rgb;      /* of objects that are made now */
 void refresh_all(void);  /* works the scene out and draws everything again */
 void draw_all(void);     /* draws it */
 void say(const char *s); /* in the line below */

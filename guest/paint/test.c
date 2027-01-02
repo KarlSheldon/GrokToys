@@ -96,16 +96,19 @@ static void displays(void) {
       {K_PLANAR, 1, 2, 0}, {K_PLANAR, 3, 8, 0}, {K_PLANAR, 5, 32, 0}, {K_PLANAR, 8, 256, 0}, {K_EHB, 6, 64, 0},
       {K_CHUNKY, 8, 256, 0}, {K_PACK, 8, 256, 999}, {K_RGB24, 24, 256, 0}, {K_RGB16, 16, 256, 24}, {K_HAM10, 10, 256, 60},
       {K_HAM8, 8, 64, 60}, {K_HAM6, 6, 16, 110}};
+  static u32 had[100][352];
   int i, rgb, x, y, t;
   for (i = 0; i < COUNT(k); ++i)
-    for (rgb = 0; rgb < 2; ++rgb) {
+    for (rgb = 0; rgb < 4; ++rgb) { /* 2, 3: only what has changed is sent */
+      const int keep = rgb >> 1, page = rgb & 1;
       struct Mode m = {"", 0, (u8)k[i].kind, (u8)k[i].depth, 352, 100, 352, 100, 1, 1};
       long far = 0, worst = 0, edge = 0;
-      if (KIND_IS_RGB(k[i].kind) && k[i].kind != K_RGB24 && k[i].kind != K_RGB16 && !rgb) continue;
+      if (KIND_IS_RGB(k[i].kind) && k[i].kind != K_RGB24 && k[i].kind != K_RGB16 && !page) continue;
       sys_open(&m, 352, 100, k[i].depth);
-      setup(352, 100, rgb, k[i].colours);
+      setup(352, 100, page, k[i].colours);
       noise();
       enc_open();
+      if (keep) enc_keep();
       enc_palette(C.rgb, 256);
       sys_palette(C.rgb);
       for (y = 0; y < 100; ++y) copy_mem(scr + y * scr_w, P.base + y * P.w, 352 * 4);
@@ -114,8 +117,25 @@ static void displays(void) {
         const int cx = (int)(rnd() % 340), cy = (int)(rnd() % 95), w = (int)(rnd() % 12) + 1;
         for (y = cy; y < cy + 5; ++y) {
           for (x = cx; x < MIN(cx + w, 352); ++x) scr[y * scr_w + x] = P.base[y * P.w + x] = t & 1 ? to_page(0xF0E010) : UI_PX | 1, P.base[y * P.w + x] = scr[y * scr_w + x];
-          enc_span(y, cx, MIN(cx + w, 352));
+          enc_span(y, keep ? 0 : cx, keep ? 352 : MIN(cx + w, 352));
         }
+        if (keep && t == 30) { /* other colours, and the same again */
+          const u32 was = C.rgb[2];
+          C.rgb[2] = 0x40A060, colours_changed(), enc_palette(C.rgb, 256), sys_palette(C.rgb);
+          for (y = 0; y < 100; ++y) enc_span(y, 0, 352);
+          C.rgb[2] = was, colours_changed(), enc_palette(C.rgb, 256), sys_palette(C.rgb);
+          for (y = 0; y < 100; ++y) enc_span(y, 0, 352);
+        }
+      }
+      if (keep) { /* as if all had been sent */
+        int wrong = 0;
+        for (y = 0; y < 100; ++y)
+          for (x = 0; x < 352; ++x) had[y][x] = host_pixel(x, y);
+        enc_forget();
+        for (y = 0; y < 100; ++y) enc_span(y, 0, 352);
+        for (y = 0; y < 100; ++y)
+          for (x = 0; x < 352; ++x) wrong += had[y][x] != host_pixel(x, y);
+        CHECK(!wrong, "kind %d page %d: %d pixels were not sent", k[i].kind, page, wrong);
       }
       for (y = 0; y < 100; ++y)
         for (x = 0; x < 352; ++x) {
@@ -131,9 +151,9 @@ static void displays(void) {
         }
       far /= 35200;
       CHECK(!edge, "kind %d: %ld wrong pixels of the interface", k[i].kind, edge);
-      if (!rgb || k[i].kind == K_RGB24) CHECK(k[i].allowed || !worst, "kind %d rgb %d: off by %ld", k[i].kind, rgb, worst);
-      if (rgb && k[i].colours >= 16) CHECK(far <= (k[i].kind == K_PLANAR || k[i].kind == K_EHB || k[i].kind == K_CHUNKY ? 110 : k[i].allowed), "kind %d: %ld on average", k[i].kind, far);
-      printf("  kind %d, %3d colours, %s page: average difference %ld, largest %ld\n", k[i].kind, k[i].colours, rgb ? "RGB" : "256", far, worst);
+      if (!page || k[i].kind == K_RGB24) CHECK(k[i].allowed || !worst, "kind %d rgb %d: off by %ld", k[i].kind, rgb, worst);
+      if (page && k[i].colours >= 16) CHECK(far <= (k[i].kind == K_PLANAR || k[i].kind == K_EHB || k[i].kind == K_CHUNKY ? 110 : k[i].allowed), "kind %d: %ld on average", k[i].kind, far);
+      printf("  kind %d, %3d colours, %s page: average difference %ld, largest %ld\n", k[i].kind, k[i].colours, page ? "RGB" : "256", far, worst);
       enc_close();
     }
   sys_close();

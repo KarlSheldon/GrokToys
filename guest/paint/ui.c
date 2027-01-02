@@ -465,7 +465,18 @@ static void panel_drag(struct Panel *p, struct Ev *first) {
   }
 }
 
-int ui_run(struct Panel *p) {
+static int panel_run(struct Panel *p);
+void (*ui_opens)(void);
+int ui_run(struct Panel *p) { /* what a script has no answer for, the user is asked; what comes of that is told as always */
+  const int on = AN.on;
+  int r;
+  AN.on = 0;
+  if (ui_opens) ui_opens();
+  r = panel_run(p);
+  AN.on = on;
+  return r;
+}
+static int panel_run(struct Panel *p) {
   struct Ev e;
   struct Gad *const was = active;
   int out = 0, i;
@@ -559,11 +570,18 @@ int ui_run(struct Panel *p) {
 
 /* ---- ready-made ones ---- */
 
+struct Answers AN;
 int ui_ask(const char *t, const char *ok, const char *cancel) {
   static char line[12][64];
   struct Gad g[14];
   struct Panel p = {program, 0, 0, g, 0, 0, 0, 0, 0, 0, 0};
   int n = 0, k = 0, wide = 20;
+  if (AN.on) {
+    if (cancel) return 1;
+    for (k = 0; t[k] && k < (int)sizeof(AN.told) - 1; ++k) AN.told[k] = t[k] == '\n' ? ' ' : t[k];
+    AN.told[k] = 0, AN.failed = 1;
+    return 1;
+  }
   while (*t && n < 12) {
     for (k = 0; *t && *t != '\n' && k < 63; ++k) line[n][k] = *t++;
     line[n][k] = 0;
@@ -600,6 +618,7 @@ int ui_number(const char *title, const char *label, int *v, int lo, int hi) {
   const int l = str_len(label) * 2;
   struct Gad g[3] = {NUMBER(4 + l, 6, 16, label, &x, lo, hi), OK_CANCEL(MAX(l + 24, 40), 26)};
   struct Panel p = {title, MAX(l + 24, 40), 42, g, 3, 0, 0, 0, 0, 0, 0};
+  if (AN.on && AN.at < AN.nn) return *v = CLAMP(AN.n[AN.at], lo, hi), ++AN.at, 1;
   if (ui_run(&p) != OK) return 0;
   *v = x;
   return 1;
@@ -758,6 +777,12 @@ int ui_file(const char *title, const char *button, char *path, int must_exist, c
   };
   struct Panel p = {title, w, lh + 54, g, 7, file_hit, file_key, 0, 0, 0, 0};
   int i, cut = 0, ok;
+  if (AN.on && AN.file) {
+    if (str_len(AN.file) > PATH - 12) return 0;
+    str_add(path, AN.file);
+    if (ending) name_ending(path, ending);
+    return 1;
+  }
   g[1].id = 12;
   for (i = 0; path[i]; ++i)
     if (path[i] == ':' || path[i] == '/') cut = i + 1;

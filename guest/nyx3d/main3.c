@@ -1,5 +1,8 @@
 /* Nyx3D itself: what is around the view windows, tools, menus, commands, keys. */
 #include "view.h"
+#include "rpl.h"
+#include "rplui.h"
+#include "../paint/rexx.h"
 
 const char program[] = "Nyx3D", version[] = "Nyx3D 1.0";
 const char version_tag[] __attribute__((used, aligned(4))) = "$VER: Nyx3D 1.0 (2.1.2027)";
@@ -53,7 +56,7 @@ static const struct ToolInfo { const char *label; u8 shape; s8 n; const char *hi
     {"Offset", T_OFFSET, 1, {"Where?", 0, 0}},
 };
 static int tool, map_kind = MAP_FLAT, copy_mode, pivot_mode; /* pivot_mode: 0 own middle, 1 the cursor, 2 the first click */
-static u32 new_rgb = 0xC0C0C0;
+u32 new_rgb = 0xC0C0C0;
 #define MAXPT 256
 static struct V pt[MAXPT];
 static int npt, phase2; /* phase2: the points of an outline are complete */
@@ -70,6 +73,12 @@ static struct ToolSize tsize;
 static void tool_draw(int i, struct Rect r) { tool_button(r.x0, r.y0, &tsize, r.x1 - r.x0, r.y1 - r.y0, tool_pictures[i], tools[i].label, i == tool); }
 static struct ToolStrip strip = {.n = NTOOLS, .draw = tool_draw};
 
+static int later; /* commands come one after the other: what is to be drawn when there is time. 1: on */
+#define LATER(bit)   \
+  if (later) {       \
+    later |= (bit);  \
+    return;          \
+  }
 static char message[120];
 
 static const char *const menu_long[8] = {"Project", "Edit", "Create", "Change", "Motion", "Material", "View", "Picture"};
@@ -77,6 +86,7 @@ static const char *const menu_short[8] = {"Proj", "Edit", "New", "Chng", "Motn",
 static int menu_at[9];
 
 static void bar_draw(void) {
+  LATER(16)
   const int narrow = D.w / FW < 78;
   const char *const *names = narrow ? menu_short : menu_long;
   int i, x = 4 * sx;
@@ -180,6 +190,7 @@ static int depth_of(const struct Obj *o) {
 }
 static int list_rows(void) { return MAX((r_list.y1 - r_list.y0 - 2 * sy) / (9 * sy), 1); }
 static void list_draw(void) {
+  LATER(4)
   struct Obj *o = world;
   int i, n = 0;
   const int rows = list_rows(), chars = (r_list.x1 - r_list.x0) / FW;
@@ -221,6 +232,7 @@ static int time_x(float f) {
   return x0 + (int)(clampf(f / (float)MAX(frames3, 1), 0, 1) * (float)(x1 - x0));
 }
 static void time_draw(void) {
+  LATER(8)
   struct Obj *o, *c;
   char b[16];
   int i, step = 1;
@@ -259,6 +271,7 @@ static void time_draw(void) {
 /* ---- everything ---- */
 
 static void views_draw(void) {
+  LATER(2)
   int i;
   over_end();
   if (!four) view_draw(&views[active]);
@@ -284,6 +297,16 @@ void refresh_all(void) {
   list_draw();
   time_draw();
   bar_draw();
+}
+static u32 later_shown;
+static int commands; /* since the last tick */
+static void show_now(void) {
+  const int what = later;
+  later = 0, later_shown = sys_ticks();
+  if (what & 2) views_draw();
+  if (what & 4) list_draw();
+  if (what & 8) time_draw();
+  if (what & 16) bar_draw();
 }
 static void picks_changed(void) {
   views_draw();
@@ -908,12 +931,12 @@ static void end_outline(void) { /* the right button, or Return */
 /* ---- commands ---- */
 
 enum {
-  C_NEW = 1, C_OPEN, C_INSERT, C_SAVE, C_SAVE_AS, C_EXPORT, C_EXPORT_LAST = C_EXPORT + NFORMS3, C_ABOUT, C_QUIT,
+  C_NEW = 1, C_OPEN, C_INSERT, C_SAVE, C_SAVE_AS, C_EXPORT, C_EXPORT_LAST = C_EXPORT + NFORMS3, C_ABOUT, C_QUIT, C_REXX, C_REXX_AGAIN, C_RPL, C_RPL_AGAIN, C_CONSOLE, C_RPL_ITEM, C_RPL_LAST = C_RPL_ITEM + RPL_ITEMS,
   C_UNDO, C_REDO, C_COPY, C_PASTE, C_DUP, C_DELETE, C_ALL, C_NONE, C_INVERT, C_GROUP, C_UNGROUP, C_AND, C_SUB, C_INFO, C_PLACE, C_POINTS, C_IN, C_OUT, C_INTO,
   C_LATHE, C_SWEEP, C_SKIN, C_EXTRUDE, C_LAND, C_TREE, C_NUMBERS, C_NEW_RGB, C_FRAME,
   C_FINER, C_CURVES, C_TRIS, C_THROUGH, C_ROUND, C_CLOSE, C_COPYMODE, C_PIV0, C_PIV1, C_PIV2, C_TO_CURSOR, C_CURSOR, C_REVERSE, C_COLOUR, C_SPLIT,
   C_TIME, C_SOUND, C_PLAY, C_AUTO, C_KEY, C_KEY_DEL, C_KEYS, C_ME, C_ME_LAST = C_ME + NMETHODS,
-  C_MATS, C_MAPALL, C_MAPFLAT, C_MAPTUBE, C_MAPBALL, C_MAPDISC, C_MAT_COLOUR,
+  C_MATS, C_LIBRARY, C_MATS_LOAD, C_MATS_SAVE, C_TEXTURE, C_MATS_CLEAN, C_MAPALL, C_MAPFLAT, C_MAPTUBE, C_MAPBALL, C_MAPDISC, C_MAT_COLOUR,
   C_FOUR, C_FIT, C_FITSEL, C_IN2, C_OUT2, C_GRID, C_GRIDSET, C_SNAP, C_SOLID, C_TOOLS, C_LIST, C_TIMEBAR, C_BAR_BOTH, C_BAR_ICONS, C_BAR_TEXT, C_DESIGN, C_VIEW, C_VIEW_LAST = C_VIEW + NVIEWS, C_CAM_HERE,
   C_RENDER, C_EFFECTS, C_BACK, C_PIC, C_PIC_LAST = C_PIC + PIC_DISPLAY + 1,
   C_TOOL, C_TOOL_LAST = C_TOOL + NTOOLS
@@ -921,8 +944,9 @@ enum {
 static int solid_now, view_now; /* for the ticks in the menu */
 #define TOOLI(n, t) {n, 0, C_TOOL + t, &tool, t, 0}
 static struct Item m_export[NFORMS3 + 1]; /* from forms3 */
+static struct Item m_script[6 + RPL_ITEMS] = {{"ARexx script...", "X", C_REXX, 0, 0, 0}, {"The same again", "E", C_REXX_AGAIN, 0, 0, 0}, {"RPL script...", "L", C_RPL, 0, 0, 0}, {"The same again", "l", C_RPL_AGAIN, 0, 0, 0}, {"RPL console...", "y", C_CONSOLE, 0, 0, 0}}; /* and those of ADDMENU */
 static const struct Item m_project[] = {{"New", 0, C_NEW, 0, 0, 0}, {"Open...", "o", C_OPEN, 0, 0, 0}, {"Insert or import...", "i", C_INSERT, 0, 0, 0}, {"Save", "s", C_SAVE, 0, 0, 0}, {"Save as...", "S", C_SAVE_AS, 0, 0, 0},
-                                        {"Export", 0, 0, 0, 0, m_export}, {"Design display...", "F8", C_DESIGN, 0, 0, 0}, {"About...", 0, C_ABOUT, 0, 0, 0}, {"Quit", "Q", C_QUIT, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
+                                        {"Export", 0, 0, 0, 0, m_export}, {"Scripts", 0, 0, 0, 0, m_script}, {"Design display...", "F8", C_DESIGN, 0, 0, 0}, {"About...", 0, C_ABOUT, 0, 0, 0}, {"Quit", "Q", C_QUIT, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
 static const struct Item m_group[] = {{"Group", "g", C_GROUP, 0, 0, 0}, {"Ungroup", "G", C_UNGROUP, 0, 0, 0}, {"What all share", 0, C_AND, 0, 0, 0}, {"First minus the rest", 0, C_SUB, 0, 0, 0}, {"Go into the group", "Tab", C_IN, 0, 0, 0}, {"Out of it", "<-", C_OUT, 0, 0, 0}, {"Put into current level", 0, C_INTO, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
 static const struct Item m_edit[] = {{"Undo", "u", C_UNDO, 0, 0, 0}, {"Redo", "U", C_REDO, 0, 0, 0}, {"Copy", "c", C_COPY, 0, 0, 0}, {"Paste", "v", C_PASTE, 0, 0, 0}, {"Duplicate", "d", C_DUP, 0, 0, 0}, {"Delete", "Del", C_DELETE, 0, 0, 0},
                                      {"Select all", "a", C_ALL, 0, 0, 0}, {"Select nothing", "n", C_NONE, 0, 0, 0}, {"Select the others", 0, C_INVERT, 0, 0, 0}, {"Groups and solids", 0, 0, 0, 0, m_group}, {"Object...", "Ret", C_INFO, 0, 0, 0},
@@ -938,7 +962,8 @@ static const struct Item m_change[] = {{"Tools", 0, 0, 0, 0, m_edits}, {"Shape",
 static const struct Item m_methods[] = {{"Keyframes", 0, C_ME + ME_KEYS, 0, 0, 0}, {"Path: along a curve", 0, C_ME + ME_PATH, 0, 0, 0}, {"Rotation: about an axis", 0, C_ME + ME_TURN, 0, 0, 0}, {"Morph: into others", 0, C_ME + ME_MORPH, 0, 0, 0}, {"Skeleton", 0, C_ME + ME_BONES, 0, 0, 0},
                                         {"Shrink onto another", 0, C_ME + ME_SHRINK, 0, 0, 0}, {"Stand on a surface", 0, C_ME + ME_GROUND, 0, 0, 0}, {"Time of its own", 0, C_ME + ME_TIME, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
 static const struct Item m_motion[] = {{"Play", ">", C_PLAY, 0, 0, 0}, {"Animate the selection", 0, 0, 0, 0, m_methods}, {"Key for this frame", "k", C_KEY, 0, 0, 0}, {"Delete this key", 0, C_KEY_DEL, 0, 0, 0}, {"Keys...", 0, C_KEYS, 0, 0, 0}, {"Changes make keys", 0, C_AUTO, &auto_key, 1, 0}, {"Frames and speed...", "t", C_TIME, 0, 0, 0}, {"Sound...", 0, C_SOUND, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
-static const struct Item m_material[] = {{"Materials...", "m", C_MATS, 0, 0, 0}, {"Lay on all over", 0, C_MAPALL, 0, 0, 0}, {"Lay on flat", 0, C_MAPFLAT, 0, 0, 0}, {"Around a tube", 0, C_MAPTUBE, 0, 0, 0}, {"Around a ball", 0, C_MAPBALL, 0, 0, 0}, {"As a disc", 0, C_MAPDISC, 0, 0, 0}, {"Colour of the objects...", "C", C_COLOUR, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
+static const struct Item m_material[] = {{"Library...", "M", C_LIBRARY, 0, 0, 0}, {"Those of the scene...", "m", C_MATS, 0, 0, 0}, {"Lay on all over", 0, C_MAPALL, 0, 0, 0}, {"Lay on flat", 0, C_MAPFLAT, 0, 0, 0}, {"Around a tube", 0, C_MAPTUBE, 0, 0, 0}, {"Around a ball", 0, C_MAPBALL, 0, 0, 0}, {"As a disc", 0, C_MAPDISC, 0, 0, 0}, {"Colour of the objects...", "C", C_COLOUR, 0, 0, 0},
+                                         {"Add those of a file...", 0, C_MATS_LOAD, 0, 0, 0}, {"Save as own library...", 0, C_MATS_SAVE, 0, 0, 0}, {"Texture as picture...", 0, C_TEXTURE, 0, 0, 0}, {"Forget unused ones", 0, C_MATS_CLEAN, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
 static const struct Item m_look[] = {{"Top", "1", C_VIEW + VW_TOP, &view_now, VW_TOP, 0}, {"Front", "2", C_VIEW + VW_FRONT, &view_now, VW_FRONT, 0}, {"Right", "3", C_VIEW + VW_RIGHT, &view_now, VW_RIGHT, 0}, {"Free", "4", C_VIEW + VW_FREE, &view_now, VW_FREE, 0}, {"Camera", "5", C_VIEW + VW_CAMERA, &view_now, VW_CAMERA, 0}, {0, 0, 0, 0, 0, 0}};
 static const struct Item m_bar[] = {{"Icons and text", 0, C_BAR_BOTH, &bar_style, BAR_BOTH, 0}, {"Icons only", 0, C_BAR_ICONS, &bar_style, BAR_ICONS, 0}, {"Text only", 0, C_BAR_TEXT, &bar_style, BAR_TEXT, 0}, {0, 0, 0, 0, 0, 0}};
 static const struct Item m_view[] = {{"Look from", 0, 0, 0, 0, m_look}, {"Four windows", "j", C_FOUR, &four, 1, 0}, {"Solid", "b", C_SOLID, &solid_now, 1, 0}, {"Render in the window", "r", C_PIC + PIC_VIEW, 0, 0, 0}, {"Show everything", "f", C_FIT, 0, 0, 0}, {"Show the selection", "F", C_FITSEL, 0, 0, 0}, {"Nearer", "+", C_IN2, 0, 0, 0}, {"Farther", "-", C_OUT2, 0, 0, 0},
@@ -1338,6 +1363,7 @@ static void save_scene(int ask) {
   tell(e);
 }
 
+static void script_do(int c);
 static void command(int c) {
   struct Obj *o, *n;
   struct View *v = &views[active];
@@ -1357,6 +1383,10 @@ static void command(int c) {
   }
   if (c >= C_EXPORT && c < C_EXPORT_LAST) {
     export_as(&forms3[c - C_EXPORT]);
+    return;
+  }
+  if (c >= C_REXX && c < C_RPL_LAST) {
+    script_do(c);
     return;
   }
   if (c >= C_ME && c < C_ME_LAST) {
@@ -1573,6 +1603,24 @@ static void command(int c) {
       if (req_materials()) lay_on(MAP_ALL);
       else refresh_all();
       break;
+    case C_LIBRARY:
+      if (!req_library()) refresh_all();
+      else if (obj_picked(0)) lay_on(MAP_ALL);
+      else refresh_all(), say("It is in the scene now. Select what it is to be laid on.");
+      break;
+    case C_MATS_LOAD:
+    case C_MATS_SAVE: {
+      static char name[PATH];
+      if (!ui_file(c == C_MATS_LOAD ? "Add the Materials of a Library or Scene" : "Save the Materials as a Library", c == C_MATS_LOAD ? "Add" : "Save", name, c == C_MATS_LOAD, c == C_MATS_LOAD ? 0 : ".nmat")) break;
+      sys_pointer(PTR_BUSY);
+      tell(c == C_MATS_LOAD ? mats_load(name) : mats_save(name));
+      hint();
+      break;
+    }
+    case C_TEXTURE: req_texture(), hint(); break;
+    case C_MATS_CLEAN:
+      if (ui_ask("Forget all materials that no\nmapping uses?", "Forget", "Cancel")) mats_purge(), ++scene_changed;
+      break;
     case C_MAPALL:
     case C_MAPFLAT:
     case C_MAPTUBE:
@@ -1650,12 +1698,134 @@ static void command(int c) {
   }
 }
 
+#include "cmds3.h"
+
+/* ---- scripts ---- */
+
+static void script_redraw(void) {
+  if (rplui_open) rplui_wanted = 1;
+  else if (!quit) later = 0, refresh_all();
+}
+static int script_poll(void) { return !quit && !stop_asked(); }
+static int script_number(const char *title, float *v, int is_int) {
+  int i = (int)*v;
+  const int wide = MAX(str_len(title) * 2 + 24, 44);
+  form(title, wide, 26);
+  if (is_int) form_int(wide - 22, 6, 18, "Value", &i, -999999999, 999999999);
+  else form_float(wide - 22, 6, 18, "Value", v, -1e9f, 1e9f);
+  if (!form_run()) return 0;
+  if (is_int) *v = (float)i;
+  return 1;
+}
+static int script_text(const char *title, char *s, int room) {
+  form(title, 66, 26);
+  form_str(3, 6, 60, 0, s, MIN(room, 200));
+  return form_run() != 0;
+}
+static int script_file(const char *title, char *path) { return ui_file(title, "OK", path, 0, 0); }
+static int script_question(const char *s, const char *buttons) { /* A|B|C */
+  char names[3][20];
+  struct Gad g[13];
+  char line[9][64];
+  struct Panel p = {"RPL", 0, 0, g, 0, 0, 0, 0, 0, 0, 0};
+  int n = 0, k, i, wide = 20, x = 2, r;
+  while (*s && p.n < 9) {
+    const int at = p.n;
+    for (k = 0; *s && *s != '\n' && k < 63; ++k) line[at][k] = *s++;
+    line[at][k] = 0, wide = MAX(wide, k);
+    while (*s && *s != '\n') ++s;
+    if (*s) ++s;
+    {
+      const struct Gad t = TEXT(2, 4 + at * 10, line[at]);
+      g[p.n++] = t;
+    }
+  }
+  k = p.n;
+  while (n < 3 && (*buttons || !n)) {
+    for (i = 0; *buttons && *buttons != '|'; ++buttons)
+      if (i < 19) names[n][i++] = *buttons;
+    names[n++][i] = 0;
+    if (*buttons) ++buttons;
+  }
+  for (i = 0; i < n; ++i) x += MAX(str_len(names[i]) * 2 + 4, 12) + 2;
+  p.w = MAX(MIN(wide, D.w / FW - 3) * 2 + 4, x), p.h = 12 + k * 10 + BTN_H;
+  for (i = 0, x = n == 1 ? p.w / 2 - MAX(str_len(names[0]) + 2, 6) : 2; i < n; ++i) {
+    const int w = MAX(str_len(names[i]) * 2 + 4, 12);
+    const struct Gad b = BUTTON(i && i == n - 1 ? p.w - 2 - w : x, 8 + k * 10, w, names[i], i ? i == n - 1 ? CANCEL : 20 + i : OK);
+    g[p.n++] = b, x += w + 2;
+  }
+  r = ui_run(&p);
+  return r == OK ? 1 : r == CANCEL ? n > 1 ? 0 : 1 : r - 19; /* as the system does it: the last one is 0 */
+}
+static int script_command(const char *line, char *result) {
+  const struct Answers keep = AN;
+  const int rc = rexx_do(line, result);
+  AN = keep;
+  if (rplui_open) rplui_wanted = 1;
+  return rc;
+}
+static void scripts_begin(void) {
+  static const char *const port[] = {"NYX3D"};
+  static const char first[] = "PROGDIR:Nyx3D-startup.rpl";
+  rpl_host.poll = script_poll, rpl_host.number = script_number, rpl_host.text = script_text, rpl_host.file = script_file, rpl_host.question = script_question;
+  rpl_host.command = script_command, rpl_host.redraw = script_redraw, rpl_host.clock = sys_clock, rpl_host.window = rplui_window;
+  rexx_open(port, 1);
+  if (there3(first)) rplui_result(rpl_file(first));
+}
+static void script_menu(void) { /* those of ADDMENU */
+  int i;
+  for (i = 0; i <= rpl_nitems; ++i) {
+    static const struct Item none;
+    struct Item *const m = &m_script[5 + i];
+    *m = none;
+    if (i == rpl_nitems) break;
+    m->name = rpl_items[i].name, m->cmd = C_RPL_ITEM + i;
+  }
+}
+static void script_do(int c) {
+  static char rexx_name[PATH], rpl_name[PATH];
+  const char *e;
+  switch (c) {
+    case C_REXX: rexx_menu(rexx_name); break;
+    case C_REXX_AGAIN:
+      if (!*rexx_name) rexx_menu(rexx_name);
+      else if ((e = rexx_start(rexx_name)) != 0) ui_tell(e);
+      break;
+    case C_RPL:
+    case C_RPL_AGAIN:
+      if (c == C_RPL || !*rpl_name) {
+        const int first = !*rpl_name;
+        if (first) str_add(rpl_name, "S:");
+        if (!ui_file("RPL Script", "Run", rpl_name, 1, 0)) {
+          if (first) *rpl_name = 0;
+          break;
+        }
+      }
+      say("Esc stops the script.");
+      if (rplui_result(rpl_file(rpl_name)) && !quit) rplui_console();
+      break;
+    case C_CONSOLE: rplui_console(); break;
+    default:
+      if (rplui_result(rpl_item(c - C_RPL_ITEM)) && !quit) rplui_console();
+      break;
+  }
+  if (!quit) sys_pointer(PTR_CROSS), hint();
+}
+static int script_mouse(struct Ev *e, int ev) { /* 1: a script has taken it */
+  const int i = view_at(e->x, e->y);
+  const char *bad = 0;
+  if (i < 0 || !rpl_mouse(view_point(&views[i], e->x, e->y), ev, &bad)) return 0;
+  active = i;
+  if (bad) ui_tell(bad);
+  return 1;
+}
+
 /* ---- keys ---- */
 
 static void key(struct Ev *e) {
   static const struct { int key, cmd; } keys[] = {
-      {'o', C_OPEN}, {'i', C_INSERT}, {'s', C_SAVE}, {'S', C_SAVE_AS}, {'Q', C_QUIT}, {'u', C_UNDO}, {'U', C_REDO}, {KEY_BS, C_OUT}, {'c', C_COPY}, {'v', C_PASTE}, {'d', C_DUP}, {KEY_DEL, C_DELETE}, {'a', C_ALL}, {'n', C_NONE}, {'g', C_GROUP}, {'G', C_UNGROUP}, {KEY_TAB, C_IN},
-      {'N', C_PLACE}, {'p', C_POINTS}, {'#', C_NUMBERS}, {'C', C_COLOUR}, {'K', C_COPYMODE}, {'>', C_PLAY}, {'k', C_KEY}, {'t', C_TIME}, {'m', C_MATS}, {'1', C_VIEW}, {'2', C_VIEW + 1}, {'3', C_VIEW + 2}, {'4', C_VIEW + 3}, {'5', C_VIEW + 4},
+      {'X', C_REXX}, {'E', C_REXX_AGAIN}, {'L', C_RPL}, {'l', C_RPL_AGAIN}, {'y', C_CONSOLE}, {'o', C_OPEN}, {'i', C_INSERT}, {'s', C_SAVE}, {'S', C_SAVE_AS}, {'Q', C_QUIT}, {'u', C_UNDO}, {'U', C_REDO}, {KEY_BS, C_OUT}, {'c', C_COPY}, {'v', C_PASTE}, {'d', C_DUP}, {KEY_DEL, C_DELETE}, {'a', C_ALL}, {'n', C_NONE}, {'g', C_GROUP}, {'G', C_UNGROUP}, {KEY_TAB, C_IN},
+      {'N', C_PLACE}, {'p', C_POINTS}, {'#', C_NUMBERS}, {'C', C_COLOUR}, {'K', C_COPYMODE}, {'>', C_PLAY}, {'k', C_KEY}, {'t', C_TIME}, {'m', C_MATS}, {'M', C_LIBRARY}, {'1', C_VIEW}, {'2', C_VIEW + 1}, {'3', C_VIEW + 2}, {'4', C_VIEW + 3}, {'5', C_VIEW + 4},
       {'j', C_FOUR}, {'b', C_SOLID}, {'r', C_PIC + PIC_VIEW}, {'R', C_PIC + PIC_RENDER}, {'f', C_FIT}, {'F', C_FITSEL}, {'+', C_IN2}, {'=', C_IN2}, {'-', C_OUT2}, {'x', C_SNAP}, {'A', C_PIC + PIC_ANIM}, {'w', C_PIC + PIC_SHOW}, {'P', C_PIC + PIC_PLAY},
       {KEY_F1, C_ABOUT}, {KEY_HELP, C_ABOUT}, {KEY_F1 + 1, C_RENDER}, {KEY_F1 + 2, C_EFFECTS}, {KEY_F1 + 3, C_BACK}, {KEY_F1 + 6, C_PIC + PIC_DISPLAY}, {KEY_F1 + 7, C_DESIGN}, {KEY_F1 + 8, C_TOOLS}, {KEY_F1 + 9, C_LIST}};
   struct View *v = &views[active];
@@ -1808,6 +1978,7 @@ static void list_mouse(struct Ev *e) {
 static void mouse(struct Ev *e) {
   int i;
   mouse_x = e->x, mouse_y = e->y;
+  if (!e->button && !npt && !pressed && script_mouse(e, e->type == EV_MOVE ? 1 : e->type == EV_DOWN ? 2 : 3)) return;
   if (e->type == EV_MOVE) {
     if (npt && view_at(e->x, e->y) >= 0) {
       if (view_at(e->x, e->y) != active && tool != TL_SELECT) active = view_at(e->x, e->y);
@@ -1842,6 +2013,7 @@ static void mouse(struct Ev *e) {
   menu:
     over_end();
     solid_now = views[active].mode == VM_SOLID, view_now = views[active].kind;
+    script_menu();
     i = ui_menu(menus, menu_at, 8, e);
     if (i) command(i);
     return;
@@ -1965,9 +2137,19 @@ void app_run(const char *file) {
     char name[PATH];
     if (str_len(file) < PATH) str_add(name, file), tell(open_scene(name));
   }
+  ui_opens = show_now;
+  scripts_begin();
   while (!quit) {
-    flush();
-    if (!sys_event(&e, 1)) continue;
+    const int got = (flush(), sys_event(&e, 2));
+    if (!got || e.type == EV_TICK || e.type == EV_PORT) {
+      rexx_poll();
+      if (later && !quit && (e.type == EV_TICK || sys_ticks() - later_shown > 50)) {
+        if (!commands || sys_ticks() - later_shown > 50) show_now(); /* a script sees no less than once in a second */
+        commands = 0;
+      }
+      continue;
+    }
+    show_now();
     if (e.type == EV_MOVE) { /* only the newest place counts */
       struct Ev k;
       int other = 0;
@@ -1987,6 +2169,7 @@ void app_run(const char *file) {
     else if (e.type == EV_KEY) key(&e);
     else if (e.type == EV_ACTIVE) draw_all();
   }
+  rexx_close(), rpl_end();
   if (!app_trouble) settings_save();
   over_end();
   undo_forget();

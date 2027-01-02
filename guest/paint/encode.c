@@ -9,6 +9,12 @@ int has64;
 static u32 *hold; /* HAM: the colour before every 32nd pixel of each row */
 static int hold_n;
 
+/* What the display shows already, so that only what differs is sent again. Without it (prev is 0) all is. */
+static px *prev;
+static u32 *seen; /* for each row: for which time prev is right */
+static u32 time_;
+static int page_rgb;
+
 /* ---- chunky to planar ---- */
 
 static void c2p32(const u8 *s, u8 *const *planes, int depth, int units) {
@@ -266,7 +272,7 @@ static void pack_cells(int y, int x0, int x1) { /* y is the first of four rows *
   }
 }
 
-void enc_span(int y, int x0, int x1) {
+static void span(int y, int x0, int x1) {
   static u8 line[MAXW + 64];
   const px *s = scr + y * scr_w;
   u8 *p;
@@ -331,6 +337,48 @@ void enc_span(int y, int x0, int x1) {
   }
 }
 
+#define NEVER 0xFFFFFFFFu /* not a pixel */
+static int same32(const px *a, const px *b) {
+  int i = 32;
+  do
+    if (*a++ != *b++) return 0;
+  while (--i);
+  return 1;
+}
+void enc_span(int y, int x0, int x1) {
+  const int rows = D.kind == K_PACK ? 4 : 1;
+  int x, k, from = -1;
+  if (!prev) {
+    span(y, x0, x1);
+    return;
+  }
+  if (page_rgb != P.rgb) page_rgb = P.rgb, ++time_;
+  if (rows == 4) y &= ~3;
+  x0 = MAX(x0, 0) & ~31, x1 = MIN((x1 + 31) & ~31, scr_w);
+  for (k = y; k < MIN(y + rows, D.h); ++k)
+    if (seen[k] != time_) fill32(prev + k * scr_w, scr_w, NEVER), seen[k] = time_;
+  for (x = x0; x <= x1; x += 32) {
+    int same = 1;
+    if (x < x1)
+      for (k = y; k < MIN(y + rows, D.h) && same; ++k) same = same32(scr + k * scr_w + x, prev + k * scr_w + x);
+    if (!same) {
+      for (k = y; k < MIN(y + rows, D.h); ++k) copy_mem(prev + k * scr_w + x, scr + k * scr_w + x, 128);
+      if (from < 0) from = x;
+    } else if (from >= 0) {
+      span(y, from, MIN(x, D.w));
+      from = -1;
+    }
+  }
+}
+void enc_forget(void) { ++time_; } /* something else has drawn there, or the colours mean something else */
+void enc_keep(void) { /* after enc_open, if only enc_span draws */
+  if (prev || !scr) return;
+  prev = mem_get((u32)(scr_w * D.h) * 4);
+  seen = mem_get((u32)D.h * 4);
+  if (!prev || !seen) mem_put(prev), mem_put(seen), prev = 0, seen = 0;
+  ++time_, page_rgb = P.rgb;
+}
+
 int enc_open(void) {
   enc_close();
   scr_w = (D.w + 31) & ~31;
@@ -341,19 +389,25 @@ int enc_open(void) {
 }
 void enc_swap(struct Enc *e) {
   const struct Enc t = *e;
-  e->scr = scr, e->scr_w = scr_w, e->hold = hold, e->hold_n = hold_n;
+  e->scr = scr, e->scr_w = scr_w, e->hold = hold, e->hold_n = hold_n, e->prev = prev, e->seen = seen;
   copy_mem(e->pal, dpal, 1024);
-  scr = t.scr, scr_w = t.scr_w, hold = t.hold, hold_n = t.hold_n;
+  scr = t.scr, scr_w = t.scr_w, hold = t.hold, hold_n = t.hold_n, prev = t.prev, seen = t.seen;
   copy_mem(dpal, t.pal, 1024);
 }
 void enc_close(void) {
   mem_put(scr);
   mem_put(hold);
-  scr = 0;
-  hold = 0;
+  mem_put(prev);
+  mem_put(seen);
+  scr = prev = 0;
+  hold = seen = 0;
 }
 
 void enc_palette(const u32 *rgb, int n) {
-  int i;
-  for (i = 0; i < 256; ++i) dpal[i] = i < n ? rgb[i] & RGB_MASK : 0;
+  int i, new_ = 0;
+  for (i = 0; i < 256; ++i) {
+    const u32 v = i < n ? rgb[i] & RGB_MASK : 0;
+    if (dpal[i] != v) dpal[i] = v, new_ = 1;
+  }
+  if (new_ && (P.rgb || KIND_IS_RGB(D.kind) || D.kind == K_PACK)) enc_forget(); /* else it is only numbers that are there */
 }

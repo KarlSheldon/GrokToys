@@ -1,6 +1,7 @@
 /* The program: layout, tools, commands, keys. */
 #include "app.h"
 #include "reel.h"
+#include "rexx.h"
 
 const char program[] = "NyxPaint", version[] = "NyxPaint 1.1";
 const char version_tag[] __attribute__((used, aligned(4))) = "$VER: NyxPaint 1.1 (2.1.2027)";
@@ -20,7 +21,7 @@ enum {
   C_MIXER, C_RANGES, C_CYCLE, C_PRESTORE, C_PDEFAULT, C_PLOAD, C_PSAVE, C_ARRANGE, C_TRUE, C_RECOMPUTE, C_XCHG, C_RANGE_REV,
   C_STENCIL, C_REMAKE, C_LOCKFG, C_SREVERSE, C_STENCIL_ON, C_SSHOW, C_SPAINT, C_SFREE, C_SLOAD, C_SSAVE, C_LIGHT, C_LIGHT_ON, C_FIX, C_UNFIX, C_EFFECTS,
   C_AA0, C_AA1, C_AA2, C_AANEXT, C_PROCESS, C_TRANS, C_PERSP, C_PRESET, C_PFILL, C_PSET, C_TEXTURE, C_TLOAD, C_TBRUSH, C_TINVERT, C_MEDIUM,
-  C_RECORD, C_REPLAY, C_MLOAD, C_MSAVE,
+  C_RECORD, C_REPLAY, C_MLOAD, C_MSAVE, C_REXX, C_REXX_AGAIN,
   C_COORDS, C_FASTFB, C_MULTI, C_SQUARE, C_EXCL, C_AUTOT, C_AUTOG, C_ORIGIN, C_PREFS, C_BAR_BOTH, C_BAR_ICONS, C_BAR_TEXT,
   C_UNDO, C_REDO, C_CLEAR, C_MAGNIFY, C_ZOOMIN, C_ZOOMOUT, C_GRID, C_GRID_HERE, C_SYMMETRY, C_BARS, C_BAR, C_MEMORY, C_TOOL, /* and the tools, twice */
   C_LAST_ONE = C_TOOL + NTOOLS * 2
@@ -329,7 +330,7 @@ static const struct Item m_persp[] = {V("On", "Enter", C_PERSP, &persp_on, 1), I
 static const struct Item m_texture[] = {V("On", "A-t", C_TEXTURE, &O.texture_on, 1), I("Load...", 0, C_TLOAD), I("From Brush", 0, C_TBRUSH), I("Invert", "A-i", C_TINVERT), I("Medium...", 0, C_MEDIUM), END};
 static const struct Item m_effect[] = {S("Stencil", m_stencil), S("Background", m_back), S("Anti-alias", m_aa), S("Perspective", m_persp), S("Texture", m_texture), V("Translucent", "@t", C_TRANS, &O.trans_on, 1),
                                        V("Process", "@p", C_PROCESS, &O.process_on, 1), I("Settings...", "^t", C_EFFECTS), END};
-static const struct Item m_macro[] = {I("Record/Stop", "A-m", C_RECORD), I("Play", "A-1", C_REPLAY), I("Load...", 0, C_MLOAD), I("Save...", 0, C_MSAVE), END};
+static const struct Item m_macro[] = {I("Record/Stop", "A-m", C_RECORD), I("Play", "A-1", C_REPLAY), I("Load...", 0, C_MLOAD), I("Save...", 0, C_MSAVE), I("ARexx Script...", "A-x", C_REXX), I("Script Again", "A-e", C_REXX_AGAIN), END};
 static const struct Item m_bar[] = {V("Icons and Text", 0, C_BAR_BOTH, &bar_style, BAR_BOTH), V("Icons Only", 0, C_BAR_ICONS, &bar_style, BAR_ICONS), V("Text Only", 0, C_BAR_TEXT, &bar_style, BAR_TEXT), END};
 static const struct Item m_prefs[] = {S("Toolbox", m_bar), V("Coordinates", "|", C_COORDS, &O.coords, 1), V("Fast Feedback", 0, C_FASTFB, &O.fastfb, 1), V("Multicycle", 0, C_MULTI, &O.multicycle, 1), V("Be Square", 0, C_SQUARE, &O.square, 1),
                                       V("Grid Brushes -1", 0, C_EXCL, &O.exclbrush, 1), V("Auto Clear Col.", 0, C_AUTOT, &O.autotransp, 1), V("Grid = Brush", 0, C_AUTOG, &O.autogrid, 1),
@@ -474,12 +475,13 @@ int display_open(const struct Mode *m, int w, int h, int depth) {
   const int ow = D.w, oh = D.h, od = D.depth;
   enc_close();
   if (sys_open(m, w, h, depth) && enc_open()) {
+    enc_keep();
     mode_now = *m;
     return 1;
   }
   enc_close();
   sys_close();
-  if (ow && sys_open(&was, ow, oh, od) && enc_open()) return 0;
+  if (ow && sys_open(&was, ow, oh, od) && enc_open()) return enc_keep(), 0;
   quit = 1; /* nothing to show anything on */
   app_trouble = "There is no Chip memory for a display.";
   return 0;
@@ -1255,7 +1257,7 @@ static void polygon_end(void) { /* Space */
 
 /* ---- pages and files ---- */
 
-static char pic_name[PATH], brush_name[PATH], anim_name[PATH], pal_name[PATH], sten_name[PATH], macro_name[PATH], cels_name[PATH];
+static char pic_name[PATH], brush_name[PATH], anim_name[PATH], pal_name[PATH], sten_name[PATH], macro_name[PATH], script_name[PATH], cels_name[PATH];
 
 static u32 stop_poll;
 static u32 picture_shown;
@@ -1320,7 +1322,7 @@ static void picture_show(struct Image *im) {
       p = str_add(p, "Change the screen format to\n");
       p = str_add(p, modes[i].name);
       str_add(p, "?");
-      if (ui_ask(b, "Change", "Keep")) {
+      if (!(AN.on && AN.keep) && ui_ask(b, "Change", "Keep")) {
         want_mode = modes[i];
         want_w = want_mode.w, want_h = want_mode.h;
         if (want_mode.ow >= w && want_mode.w < w) want_w = want_mode.ow;
@@ -1564,14 +1566,8 @@ static void pictures_save(const char *name, int kind, int from, int to) { /* nam
   report(e);
 }
 
-static void save_anim(void) {
-  static int format;
-  int from = play_from, to = play_to ? play_to : nframes;
-  static const char *const ends[] = {".nyxanim", ".nyxanim", ".anim", ".anim", ".anim", ".iff", ".png", ".jpg"};
+static void anim_write(int format, int from, int to) { /* to anim_name */
   const char *e = 0;
-  from = CLAMP(from, 1, nframes), to = CLAMP(to, from, nframes);
-  if (!req_save_anim(&format, &from, &to)) return;
-  if (!ui_file(format >= SA_IFF ? "Name of the Pictures" : "Save Animation", "Save", anim_name, 0, ends[format])) return;
   frame_keep();
   sys_pointer(PTR_BUSY);
   if (format >= SA_IFF) {
@@ -1593,6 +1589,16 @@ static void save_anim(void) {
   note[0] = 0;
   bar_draw();
   report(e);
+}
+
+static void save_anim(void) {
+  static int format;
+  int from = play_from, to = play_to ? play_to : nframes;
+  static const char *const ends[] = {".nyxanim", ".nyxanim", ".anim", ".anim", ".anim", ".iff", ".png", ".jpg"};
+  from = CLAMP(from, 1, nframes), to = CLAMP(to, from, nframes);
+  if (!req_save_anim(&format, &from, &to)) return;
+  if (!ui_file(format >= SA_IFF ? "Name of the Pictures" : "Save Animation", "Save", anim_name, 0, ends[format])) return;
+  anim_write(format, from, to);
 }
 
 static void palette_of_frame(int i, const u32 *pal) {
@@ -1674,6 +1680,7 @@ static int next_event(struct Ev *e, int wait) {
     return 1;
   }
   if (!sys_event(e, wait)) return 0;
+  if (e->type == EV_PORT) return 1;
   if (recording && e->type != EV_TICK && e->type != EV_ACTIVE) {
     if (ntape == tape_room) {
       struct Ev *t = mem_get((u32)(tape_room + 2000) * sizeof(*t));
@@ -1862,11 +1869,37 @@ static void all_swap(struct Brush *b, int a) { brush_swap(b, bg, fg, a); }
 static void all_remap(struct Brush *b, int a) { (void)a, brush_remap(b); }
 static void all_trans(struct Brush *b, int a) { (void)a, brush_transparency(b, bg); }
 
+static void cels_from(struct Rect r, int n, int cut) { /* n frames from this one on */
+  struct Brush **list;
+  int i;
+  const int at = frame;
+  list = mem_get((u32)n * sizeof(*list));
+  for (i = 0; i < n && list; ++i) {
+    frame_go(at + i);
+    if (!(list[i] = brush_pick(0, r, cut, 0))) break;
+    if (cut) op_commit();
+  }
+  n = list ? i : 0;
+  frame_go(at);
+  if (!n) {
+    mem_put(list);
+    ui_tell("Nothing could be picked up.");
+    return;
+  }
+  cels_free();
+  cels = list;
+  ncels = n;
+  cel_duration = n;
+  cel_dir = 1;
+  anim_brush = 1;
+  brush_kind = B_CUSTOM;
+  set_tool(T_FREE, 0);
+}
+
 static void pick_cels(void) { /* the same place of every frame */
   struct Ev e;
   struct Rect r;
-  struct Brush **list;
-  int n = nframes, i, at = frame, x, y, x0 = 0, y0 = 0, down = 0;
+  int n = nframes, x, y, x0 = 0, y0 = 0, down = 0;
   if (!ui_number("Pick Up Brush", "Frames", &n, 1, nframes)) return;
   bar_text("Drag over what to pick up");
   hover_off();
@@ -1887,26 +1920,7 @@ static void pick_cels(void) { /* the same place of every frame */
   op_restore();
   note[0] = 0;
   if (e.type != EV_UP) return;
-  list = mem_get((u32)n * sizeof(*list));
-  for (i = 0; i < n && list; ++i) {
-    frame_go(at + i);
-    if (!(list[i] = brush_pick(0, r, 0, 0))) break;
-  }
-  n = list ? i : 0;
-  frame_go(at);
-  if (!n) {
-    mem_put(list);
-    ui_tell("Nothing could be picked up.");
-    return;
-  }
-  cels_free();
-  cels = list;
-  ncels = n;
-  cel_duration = n;
-  cel_dir = 1;
-  anim_brush = 1;
-  brush_kind = B_CUSTOM;
-  set_tool(T_FREE, 0);
+  cels_from(r, n, 0);
 }
 
 static void show_page(void) { /* nothing but the page, until a key or button is pressed */
@@ -2563,6 +2577,12 @@ static void command(int c) {
       }
       break;
 
+    case C_REXX: rexx_menu(script_name); break;
+    case C_REXX_AGAIN:
+      if (!*script_name) rexx_menu(script_name);
+      else if ((nm = (char *)rexx_start(script_name)) != 0) ui_tell(nm);
+      break;
+
     case C_COORDS: O.coords = !O.coords, info_text(""); break;
     case C_FASTFB: O.fastfb = !O.fastfb; break;
     case C_MULTI: O.multicycle = !O.multicycle; break;
@@ -2726,7 +2746,7 @@ static void key(const struct Ev *e) {
       {'R', C_TOOL + T_RECT + NTOOLS}, {'c', C_TOOL + T_CIRC}, {'C', C_TOOL + T_CIRC + NTOOLS}, {'e', C_TOOL + T_ELL}, {'E', C_TOOL + T_ELL + NTOOLS}, {'w', C_TOOL + T_POLY},
       {'W', C_TOOL + T_POLY + NTOOLS}, {'t', C_TOOL + T_TEXT}};
   static const struct { int k, c; } amigakeys[] = {{'l', C_LOAD}, {'s', C_SAVE}, {'d', C_DELETE}, {'q', C_QUIT}, {'b', C_BLOAD}, {'c', C_BCOPY}, {'v', C_BPASTE}, {'-', C_DELF}, {'t', C_TEXTURE},
-                                                   {'i', C_TINVERT}, {'m', C_RECORD}, {'1', C_REPLAY}, {'o', C_ALOAD}, {'a', C_ASAVE}, {'r', C_FORMAT}};
+                                                   {'i', C_TINVERT}, {'m', C_RECORD}, {'1', C_REPLAY}, {'o', C_ALOAD}, {'a', C_ASAVE}, {'r', C_FORMAT}, {'x', C_REXX}, {'e', C_REXX_AGAIN}};
   static const struct { int k, c; } altkeys[] = {{'n', C_BTO_SPARE}, {'b', C_BSWAP}, {'m', C_MORPH}, {'x', C_HANDLE}, {'z', C_PLACE}, {'f', C_FRAME_ONLY}, {'a', C_PANEL}, {'=', C_ADD}, {'t', C_TRANS},
                                                  {'p', C_PROCESS}, {'/', C_AANEXT}, {'r', C_RANGE_REV}, {'w', C_TOOL + T_POLY + NTOOLS}};
   static const struct { int k, c; } ctrlkeys[] = {{'j', C_COPY_SPARE}, {'r', C_RANGES}, {'s', C_SPAINT}, {'t', C_EFFECTS}, {'l', C_LIGHT}, {'f', C_COPYF}, {'a', C_MEMORY}, {'u', C_REDO}};
@@ -2987,6 +3007,19 @@ static void toolbox_click(const struct Ev *e) {
 
 /* ---- events ---- */
 
+static void stencil_painted(int keep) {
+  if (undo_steps() > keep) {
+    int i;
+    px *t = mem_get((u32)(P.w * P.h) * 4);
+    if (t) {
+      copy_mem(t, P.base, (u32)(P.w * P.h) * 4);
+      undo();
+      for (i = 0; i < P.w * P.h; ++i)
+        if (t[i] != P.base[i]) P.stencil[i] = !right;
+      mem_put(t);
+    } else undo();
+  }
+}
 static void mouse(struct Ev *e) {
   const int was = on_page;
   on_page = to_page_xy(e, &mx, &my);
@@ -3039,17 +3072,7 @@ static void mouse(struct Ev *e) {
     if (painting_stencil) { /* what would have been painted changes the stencil instead */
       const int keep = undo_steps();
       tool_up(e);
-      if (undo_steps() > keep) {
-        int i;
-        px *t = mem_get((u32)(P.w * P.h) * 4);
-        if (t) {
-          copy_mem(t, P.base, (u32)(P.w * P.h) * 4);
-          undo();
-          for (i = 0; i < P.w * P.h; ++i)
-            if (t[i] != P.base[i]) P.stencil[i] = !right;
-          mem_put(t);
-        } else undo();
-      }
+      stencil_painted(keep);
       stencil_show();
       return;
     }
@@ -3064,6 +3087,10 @@ static int plain_mode(void) { /* an ordinary screen that every Amiga can show */
     if (modes[i].kind == K_PLANAR && modes[i].w == 640 && modes[i].h < 300) return i;
   return 0;
 }
+
+#include "cmds.h"
+
+static const char *const ports_of[] = {"NYXPAINT", "DPAINT"}; /* scripts for DeluxePaint find us as well */
 
 void app_run(const char *file) {
   struct Prefs pr;
@@ -3136,8 +3163,9 @@ void app_run(const char *file) {
     else load_picture(file);
     sys_pointer(PTR_CROSS);
   } else if (!have) command(C_FORMAT);
+  rexx_open(ports_of, COUNT(ports_of));
   while (!quit) {
-    int got = next_event(&e, !cycling && tape_at < 0);
+    int got = next_event(&e, !cycling && tape_at < 0 ? 2 : 0);
     if (got) {
       switch (e.type) {
         case EV_MOVE:
@@ -3154,6 +3182,7 @@ void app_run(const char *file) {
         default: break;
       }
     }
+    if (!quit && (!got || e.type == EV_TICK || e.type == EV_PORT)) rexx_poll();
     if (quit) break;
     if (cycling) {
       show_cycle();
@@ -3161,6 +3190,7 @@ void app_run(const char *file) {
     }
     refresh();
   }
+  rexx_close();
   reel_free(&reel);
   sound_drop(&SND);
   tool_end();

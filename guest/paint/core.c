@@ -157,6 +157,7 @@ int nearest(u32 rgb) {
 void colours_changed(void) {
   int i;
   ++colours_version;
+  enc_forget();
   if (!sqr_[0])
     for (i = -255; i < 256; ++i) {
       sqr_[i + 255] = i * i * 3;

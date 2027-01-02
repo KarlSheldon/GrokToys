@@ -683,6 +683,26 @@ bool patch_volume_title(std::vector<uint8_t>& kick, uint32_t module) {
   return true;
 }
 
+// mathieeesingbas.library 40.4 in the A4000's Kickstart: in the table of the routines for a CPU without
+// a 68881, which a 68040 and 68060 use as well, the entries of IEEESPMul and IEEESPDiv do not lead
+// to these routines but into the table, so that a program that multiplies crashes. Both
+// routines are there.
+bool patch_ieee_math(std::vector<uint8_t>& kick) {
+  static constexpr uint8_t kTable[] = {0xFF, 0xFF, 0xFF, 0xE8, 0xFF, 0xF6, 0xFF, 0xE4, 0xFF, 0xC4, 0x0B, 0x1C, 0x0A, 0x76,
+                                       0xFF, 0x18, 0xFF, 0x50, 0xFF, 0x00, 0xFF, 0x08, 0x07, 0x88, 0x07, 0x84, 0x00, 0x1A, 0x00, 0x1C};
+  static constexpr uint8_t kStart[] = {0x20, 0x46, 0x22, 0x47, 0x2F, 0x02, 0x61};  // movea.l d6,a0 / movea.l d7,a1 / move.l d2,-(sp) / bsr
+  constexpr size_t kMul = 0x636, kDiv = 0x6A0;
+  const auto at = std::search(kick.begin(), kick.end(), std::begin(kTable), std::end(kTable));
+  if (kick.end() - at < static_cast<std::ptrdiff_t>(kDiv + sizeof kStart)) return false;
+  for (const size_t routine : {kMul, kDiv}) {
+    if (!std::equal(std::begin(kStart), std::end(kStart), at + static_cast<std::ptrdiff_t>(routine))) return false;
+  }
+  const size_t table = static_cast<size_t>(at - kick.begin());
+  patch_be16(kick, table + 26, kMul);
+  patch_be16(kick, table + 28, kDiv);
+  return true;
+}
+
 // The ones-complement sum (carry added back in) of all longwords is $FFFFFFFF.
 void fix_kick_checksum(std::vector<uint8_t>& kick) {
   const size_t at = kick.size() - 24;
@@ -753,6 +773,7 @@ AaaPatchReport patch_kickstart_for_aaa(std::vector<uint8_t>& kick) {
   }
   r.large_disks = patch_filesystem(kick, module);
   patch_volume_title(kick, module);
+  r.ieee_math = patch_ieee_math(kick);
   fix_kick_checksum(kick);
   r.applied = true;
   r.large_memory = true;

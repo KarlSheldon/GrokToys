@@ -17,12 +17,13 @@ int display_open(const struct Mode *m, int w, int h, int depth) {
   const int ow = D.w, oh = D.h, od = D.depth;
   enc_close();
   if (sys_open(m, w, h, depth) && enc_open()) {
+    enc_keep();
     mode_now = *m;
     return 1;
   }
   enc_close();
   sys_close();
-  if (ow && sys_open(&was, ow, oh, od) && enc_open()) return 0;
+  if (ow && sys_open(&was, ow, oh, od) && enc_open()) return enc_keep(), 0;
   app_trouble = "There is no Chip memory for a display.";
   return 0;
 }
@@ -137,15 +138,19 @@ static const char *first_look(void) {
   R = keep;
   return e;
 }
-static void palette_fit(void) { /* to what is on the page */
-  if (D.kind == K_RGB16 || D.kind == K_RGB24 || D.kind == K_HAM10) return;
-  ncol = D.kind == K_EHB ? 32 : colours_of(D.kind, D.depth);
+static int palette_of(int kind, int depth) { /* the best one for what is on the page. 0: these displays have none */
+  if (kind == K_RGB16 || kind == K_RGB24 || kind == K_HAM10) return 0;
+  ncol = kind == K_EHB ? 32 : colours_of(kind, depth);
   best_palette(ncol, 0);
-  if (D.kind == K_EHB) {
+  if (kind == K_EHB) {
     int i;
     for (i = 0; i < 32; ++i) C.rgb[i + 32] = C.rgb[i] >> 1 & 0x7F7F7F;
     ncol = 64;
   }
+  return 1;
+}
+static void palette_fit(void) { /* to what is on the page */
+  if (!palette_of(D.kind, D.depth)) return;
   colours_use(&C, ncol);
   clear_screen();
 }
@@ -262,13 +267,13 @@ static void render_view(void) { /* in the window, from where it looks */
 /* ---- animations ---- */
 
 static int from3 = -1, to3 = -1;
-static const char *palette_for(int from, int to) { /* from four frames all through it */
+static const char *four_frames(int from, int to, int kind) { /* from all through it, beside each other on the page: for the palette */
   const struct Render keep = R;
   const char *e = 0;
   px *part;
   int i, ax, ay, x, y;
   const int w = P.w / 2, h = P.h / 2;
-  if (D.kind == K_RGB16 || D.kind == K_RGB24 || D.kind == K_HAM10) return 0;
+  if (kind == K_RGB16 || kind == K_RGB24 || kind == K_HAM10) return 0;
   part = mem_get((u32)(w * h) * 4);
   if (!part) return no_memory;
   page_shape(&ax, &ay);
@@ -281,8 +286,15 @@ static const char *palette_for(int from, int to) { /* from four frames all throu
   }
   R = keep;
   mem_put(part);
-  if (!e) palette_fit();
   return e;
+}
+static void numbered_name(char *to, const char *name, int i, const char *ending) { /* name0001.png */
+  char *p = str_add(to, name);
+  int n;
+  if (p - to > 4 && p[-4] == '.') p -= 4;
+  else if (p - to > 5 && p[-5] == '.') p -= 5;
+  for (n = 1000; n > 1 && i < n; n /= 10) *p++ = '0';
+  str_add(str_num(p, i), ending);
 }
 static void render_anim(int numbered) {
   const float was = now3;
@@ -315,7 +327,8 @@ static void render_anim(int numbered) {
   clear_screen();
   render_stopped = 0;
   full_screen = 1;
-  e = palette_for(from3, to3);
+  e = four_frames(from3, to3, D.kind);
+  if (!e) palette_fit();
   for (i = 0; i < n && !e && !render_stopped; ++i) {
     now3 = (float)(from3 + i);
     if (!numbered && i) frame_go(i);
@@ -325,15 +338,7 @@ static void render_anim(int numbered) {
       frame_keep();
       if (n > 1 && !frames[i].s.bytes) e = no_memory;
     } else {
-      char *p = name + str_len(pic_name), *q;
-      const char *const end = kind == 0 ? ".iff" : kind == 1 ? ".png" : ".jpg";
-      str_add(name, pic_name);
-      if (p - name > 4 && p[-4] == '.') p -= 4;
-      if (i + 1 < 1000) *p++ = '0';
-      if (i + 1 < 100) *p++ = '0';
-      if (i + 1 < 10) *p++ = '0';
-      q = str_num(p, i + 1);
-      str_add(q, end);
+      numbered_name(name, pic_name, i + 1, kind == 0 ? ".iff" : kind == 1 ? ".png" : ".jpg");
       if (!kind) e = ilbm_save(name, P.base, P.w, P.h, 1, AS_PAGE, 0);
       else e = picture_save(name, P.base, P.w, P.h, 1, kind == 1 ? FILE_PNG : FILE_JPEG, quality, 0);
     }
@@ -354,12 +359,12 @@ static void render_anim(int numbered) {
   else if (have_anim && !render_stopped) picture_do(PIC_PLAY);
   else say(render_stopped ? "Stopped. What is done can be played and saved." : "All pictures are saved.");
 }
-static const char *reel_make(int kind, int depth) {
+static const char *reel_make(int kind, int depth, u32 id) {
   const struct Rect all = {0, 0, P.w, P.h};
   const char *e;
   frame_keep();
   e = frames_reel(&reel, 0, nframes - 1, kind, depth, all, 0);
-  if (!e) reel.rate = fps3, reel.id = mode_now.id, reel_sound(&reel, &SND, 0);
+  if (!e) reel.rate = fps3, reel.id = id, reel_sound(&reel, &SND, 0);
   return e;
 }
 static void play_anim(void) {
@@ -450,6 +455,28 @@ static void save_pic(int kind) {
   draw_all();
   tell(e);
 }
+const char *texture_save(const char *name, const struct Mat *m, u32 rgb, int w, int h) {
+  const int kind = name_kind(name);
+  px *const p = mem_get((u32)(w * h) * 4);
+  const char *e;
+  if (!p) return no_memory;
+  e = mat_picture(m, rgb, p, w, h);
+  if (!e) e = kind == FILE_PNG || kind == FILE_JPEG ? picture_save(name, p, w, h, 1, kind, 92, 0) : ilbm_save(name, p, w, h, 1, AS_PAGE, 0);
+  mem_put(p);
+  return e;
+}
+void req_texture(void) {
+  static int w = 256, h = 256;
+  static char name[PATH];
+  form("Texture as a Picture", 66, 74);
+  form_text(2, 4, mats[mat_now].name);
+  form_int(20, 18, 14, "Width", &w, 16, 2048), form_int(46, 18, 14, "Height", &h, 16, 2048);
+  form_text(2, 36, "It can be put side by side.");
+  if (!form_run()) return;
+  if (!ui_file("Save the Texture (.iff, .png, .jpg)", "Save", name, 0, name_kind(name) == FILE_IFF ? ".iff" : name_kind(name) == FILE_JPEG ? ".jpg" : ".png")) return;
+  sys_pointer(PTR_BUSY);
+  tell(texture_save(name, &mats[mat_now], new_rgb, w, h));
+}
 static void save_brush(int clip) {
   struct Brush *b = as_brush();
   const char *e = 0;
@@ -468,35 +495,101 @@ static void save_brush(int clip) {
   brush_free(b);
   tell(e);
 }
+static const char *anim_write(const char *name, int format) {
+  const char *e;
+  C = pic_colours, ncol = format == SA_HAM6 ? 16 : format == SA_HAM8 ? 64 : pic_ncol;
+  if (format == SA_HAM6 || format == SA_HAM8) best_palette(ncol, 0);
+  colours_changed();
+  frame_keep();
+  play_rate = fps3;
+  if (format > SA_NYX24) return anim_save(name, 0, nframes - 1, format == SA_HAM8 ? AS_HAM8 : format == SA_HAM6 ? AS_HAM6 : AS_PAGE);
+  e = format == SA_NYX ? reel_make(out_mode.kind, out_depth, out_mode.id) : reel_make(K_RGB24, 24, mode_now.id);
+  if (!e) e = reel_save(&reel, name);
+  reel_free(&reel);
+  return e;
+}
 static void save_anim3(void) {
   static int format = SA_NYX;
   const char *e;
   if (!req_anim_format(&format)) return;
   if (!ui_file("Save Animation", "Save", anim_name3, 0, format <= SA_NYX24 ? ".nyxanim" : ".anim")) return;
   sys_pointer(PTR_BUSY);
-  if (format == SA_NYX) {
-    if (!output_open()) return;
-    colours_use(&pic_colours, pic_ncol);
-    e = reel_make(D.kind, D.depth);
-    if (!e) e = reel_save(&reel, anim_name3);
-    reel_free(&reel);
-    design_back();
-  } else {
-    C = pic_colours, ncol = format == SA_HAM6 ? 16 : format == SA_HAM8 ? 64 : pic_ncol;
-    if (format == SA_HAM6 || format == SA_HAM8) best_palette(ncol, 0);
-    colours_changed();
-    frame_keep();
-    play_rate = fps3;
-    if (format == SA_NYX24) {
-      e = reel_make(K_RGB24, 24);
-      if (!e) e = reel_save(&reel, anim_name3);
-      reel_free(&reel);
-    } else e = anim_save(anim_name3, 0, nframes - 1, format == SA_HAM8 ? AS_HAM8 : format == SA_HAM6 ? AS_HAM6 : AS_PAGE);
-    design_colours();
-    draw_all();
-  }
+  e = anim_write(anim_name3, format);
+  design_colours();
+  draw_all();
   sys_pointer(PTR_CROSS);
   tell(e);
+}
+
+/* ---- for scripts: into files, without questions, and the display stays as it is ---- */
+
+static const char *pic_write(const char *name, int as, int quality) { /* what is on the page; the name says how. as: of IFF, as in save_pic */
+  const int kind = name_kind(name);
+  const char *e;
+  C = pic_colours, ncol = as > 2 ? as : pic_ncol;
+  if (kind == FILE_PNG || kind == FILE_JPEG) e = picture_save(name, P.base, P.w, P.h, 1, kind, quality, 0);
+  else if (kind == FILE_PDF) e = pdf_save(name, 0, nframes - 1, PAPER_PICTURE);
+  else e = !as ? ilbm_save(name, P.base, P.w, P.h, 1, AS_PAGE, 0) : in_palette(name, as == 1 ? AS_HAM8 : as == 2 ? AS_HAM6 : AS_PAGE);
+  return e;
+}
+const char *render_to(const char *name, int from, int to, int as, int quality) { /* name 0: only kept. from < 0: this frame; else numbered pictures. as: 0 24 bits, 1 HAM8, 2 HAM6, or so many colours */
+  const float was = now3;
+  const char *e = 0;
+  char file[PATH + 12];
+  int i;
+  if (!page_ready(1)) return no_memory;
+  sys_pointer(PTR_BUSY);
+  render_stopped = 0;
+  for (i = MAX(from, 0); !e && (from < 0 || i <= to); ++i) {
+    if (from >= 0) now3 = (float)i;
+    fill32(P.base, P.w * P.h, R.sky);
+    e = render_here();
+    if (!e && render_stopped) e = "Stopped.";
+    if (e) break;
+    if (!palette_of(out_mode.kind, out_depth)) make_default_colours(ncol = colours_of(out_mode.kind, out_depth)), C = default_colours;
+    colours_keep(), have_pic = 1;
+    if (name) {
+      static const char *const ends[] = {".iff", ".png", ".jpg", ".pdf"};
+      const int kind = name_kind(name);
+      if (from < 0) str_add(file, name);
+      else numbered_name(file, name, i, ends[kind == FILE_PNG ? 1 : kind == FILE_JPEG ? 2 : kind == FILE_PDF ? 3 : 0]);
+      e = pic_write(file, as, quality);
+    }
+    if (from < 0) break;
+  }
+  if (e) have_pic = 0;
+  now3 = was;
+  design_colours(), refresh_all(), sys_pointer(PTR_CROSS);
+  return e;
+}
+const char *render_anim_to(const char *name, int from, int to, int format) { /* format: SA_... */
+  const float was = now3;
+  const int n = to - from + 1;
+  const char *e;
+  int i;
+  if (!page_ready(n) || (n > 1 && !frames_set(n))) {
+    frames_reset();
+    return "There is not enough memory for so many frames.";
+  }
+  sys_pointer(PTR_BUSY);
+  render_stopped = 0;
+  e = four_frames(from, to, out_mode.kind);
+  if (!palette_of(out_mode.kind, out_depth)) make_default_colours(ncol = colours_of(out_mode.kind, out_depth)), C = default_colours;
+  colours_keep();
+  for (i = 0; i < n && !e && !render_stopped; ++i) {
+    now3 = (float)(from + i);
+    if (i) frame_go(i);
+    e = render_here();
+    if (e || render_stopped) break;
+    frame_keep();
+    if (n > 1 && !frames[i].s.bytes) e = no_memory;
+  }
+  if (!e && render_stopped) e = "Stopped.";
+  if (n > 1) frame_go(0);
+  play_rate = fps3, now3 = was;
+  if (!e) have_pic = 1, have_anim = n > 1, e = anim_write(name, format);
+  design_colours(), refresh_all(), sys_pointer(PTR_CROSS);
+  return e;
 }
 
 void picture_do(int what) {

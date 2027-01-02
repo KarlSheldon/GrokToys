@@ -150,6 +150,7 @@ static void test_disk_patch() {
     expect(paint_icon == a500::nyx_paint_icon() && be32(paint_icon, 0) == 0xE3100001u, "NyxPaint has an icon");
     expect(v.read(v.find("Nyx3D")) == a500::nyx_3d() && v.read(v.find("Nyx3D.info")) == a500::nyx_3d_icon(), "Nyx3D is on the disk");
     expect(v.read(v.find("Nyx3D-Demo.n3d")) == a500::nyx_3d_demo() && v.read(v.find("Nyx3D-Demo.n3d.info")) == a500::nyx_3d_demo_icon(), "with a scene");
+    for (const auto& [path, text] : a500::nyx_scripts()) expect(!text.empty() && v.read(v.find(path)) == text, "and with example scripts");
   }
   {
     // Contents replaced, longer and shorter: the rest of the disk stays, and no block is lost.
@@ -225,7 +226,7 @@ static void test_disk_patch() {
     v.commit();
   }
   const auto older = a500::patch_workbench_disk_for_aaa(hdf);
-  expect(older.applied && older.added == std::vector<std::string>{"AAABoing", "AAABoing.info", "NyxPaint", "NyxPaint.info", "NyxPlay", "NyxPlay.info", "Nyx3D", "Nyx3D.info", "C/NyxPatch", "S/Startup-Sequence"},
+  expect(older.applied && older.added == std::vector<std::string>{"AAABoing", "AAABoing.info", "NyxPaint", "NyxPaint.info", "NyxPlay", "NyxPlay.info", "Nyx3D", "Nyx3D.info", "S/NyxPaint-Rosette.rexx", "S/Nyx3D-Domino.rexx", "S/Nyx3D-Stairs.rpl", "C/NyxPatch", "S/Startup-Sequence"},
          "a disk that was already set up gets the programs and the start patch");
   {
     a500::FfsVolume v(hdf, 0);
@@ -343,6 +344,27 @@ static void test_filesystem_patch() {
   const auto o = a500::patch_kickstart_for_aaa(other);
   expect(o.applied && !o.large_disks && std::equal(other.begin(), other.begin() + 0x7E000, copy.begin()),
          "an unknown filesystem is left alone");
+}
+
+// The table of mathieeesingbas.library 40.4 whose entries of IEEESPMul and IEEESPDiv are wrong.
+static void test_ieee_math_patch() {
+  auto kick = fake_kickstart();
+  const std::vector<uint8_t> table = {0xFF, 0xFF, 0xFF, 0xE8, 0xFF, 0xF6, 0xFF, 0xE4, 0xFF, 0xC4, 0x0B, 0x1C, 0x0A, 0x76, 0xFF,
+                                      0x18, 0xFF, 0x50, 0xFF, 0x00, 0xFF, 0x08, 0x07, 0x88, 0x07, 0x84, 0x00, 0x1A, 0x00, 0x1C};
+  const std::vector<uint8_t> start = {0x20, 0x46, 0x22, 0x47, 0x2F, 0x02, 0x61};
+  constexpr size_t kAt = 0x20000;
+  std::copy(table.begin(), table.end(), kick.begin() + kAt);
+  for (const size_t routine : {0x636u, 0x6A0u}) std::copy(start.begin(), start.end(), kick.begin() + static_cast<std::ptrdiff_t>(kAt + routine));
+  auto other = kick;
+  auto expected = kick;
+  const auto r = a500::patch_kickstart_for_aaa(kick);
+  expected[kAt + 26] = 0x06, expected[kAt + 27] = 0x36, expected[kAt + 28] = 0x06, expected[kAt + 29] = 0xA0;
+  expect(r.ieee_math && rom_sum(kick) == 0xFFFFFFFFu && std::equal(kick.begin(), kick.begin() + 0x7E000, expected.begin()),
+         "IEEESPMul and IEEESPDiv of the ROM lead to their routines");
+  other[kAt + 0x6A0] ^= 1;
+  const auto before = other;
+  const auto o = a500::patch_kickstart_for_aaa(other);
+  expect(o.applied && !o.ieee_math && std::equal(other.begin(), other.begin() + 0x7E000, before.begin()), "an unknown math library is left alone");
 }
 
 // A disk with two partitions: 2 GB, and the rest up to 100 GB marked "do not mount".
@@ -1280,6 +1302,7 @@ int main() {
   // 6. Verify Kickstart AAA patch & real AmigaOS hunk patch binaries
   test_kickstart_patch();
   test_filesystem_patch();
+  test_ieee_math_patch();
   test_large_disk();
   test_disk_files();
   test_damaged_disk();

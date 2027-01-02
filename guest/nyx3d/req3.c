@@ -102,9 +102,14 @@ static void cycle_draw(struct Gad *g, struct Rect r) {
   box(r.x0 + 12 * sx, r.y0 + 2 * sy, r.x0 + 13 * sx, r.y1 - 2 * sy, pens[PEN_DARK]);
   text_fit(r.x0 + 16 * sx, r.y0 + 2 * sy, names[CLAMP(*g->v, 0, g->hi - 1)], PEN_DARK, (r.x1 - r.x0 - 18 * sx) / FW);
 }
+static const char *const *cycle_names;
+static const char *cycle_name(int i) { return cycle_names[i]; }
 static int cycle_event(struct Gad *g, struct Rect r, struct Ev *e) {
   if (e->type != EV_DOWN) return 0;
-  *g->v = (CLAMP(*g->v, 0, g->hi - 1) + (e->button || e->qual & Q_SHIFT ? g->hi - 1 : 1)) % g->hi;
+  if (g->hi > 12) { /* too many to click through */
+    cycle_names = (const char *const *)(const void *)g->s;
+    if (!pick_one("Choose", cycle_name, g->hi, g->v, 0, 0, 0)) return 0;
+  } else *g->v = (CLAMP(*g->v, 0, g->hi - 1) + (e->button || e->qual & Q_SHIFT ? g->hi - 1 : 1)) % g->hi;
   cycle_draw(g, r);
   if (F->changed) F->changed();
   return g->id; /* a change that needs another form */
@@ -176,7 +181,7 @@ static struct List list3;
 static int list_key3(struct Panel *p, struct Ev *e) { return list_keys(&list3, p, &p->g[0], e); }
 int pick_one(const char *title, const char *(*name)(int), int n, int *sel, const char *b1, const char *b2, const char *b3) {
   const int tall = CLAMP(D.h / sy - 70, 64, 150), w = 76;
-  struct Gad g[] = {LIST(2, 2, w - 4, tall, &list3), BUTTON(2, tall + 6, 10, "OK", OK), BUTTON(w - 16, tall + 6, 14, "Cancel", CANCEL), BUTTON(13, tall + 6, 14, b1, 3), BUTTON(28, tall + 6, 14, b2, 4), BUTTON(43, tall + 6, 14, b3, 5)};
+  struct Gad g[] = {LIST(2, 2, w - 4, tall, &list3), BUTTON(2, tall + 6, 8, "OK", OK), BUTTON(w - 16, tall + 6, 14, "Cancel", CANCEL), BUTTON(11, tall + 6, 12, b1, 3), BUTTON(24, tall + 6, 12, b2, 4), BUTTON(37, tall + 6, w - 54, b3, 5)};
   struct Panel p = {title, w, tall + 22, g, 3 + (b1 != 0) + (b2 != 0) + (b3 != 0), 0, list_key3, 0, 0, 0, 0};
   int r;
   list3.n = n, list3.name = name, list3.pick = 0;
@@ -476,6 +481,67 @@ static int ball_tick(struct Gad *g, struct Rect r, struct Ev *e) { /* a few rows
   return 0;
 }
 
+/* ---- the library ---- */
+
+static struct List groups_l, names_l;
+static int lib_g, lib_i, lib_side; /* lib_side: 0 the groups, 1 the names have the arrow keys */
+static struct Panel *lib_panel;
+static const char *lib_name_(int i) { return lib_name(lib_g, i); }
+static int lib_try(void) { /* the one that is chosen, on the ball */
+  lib_i = names_l.sel;
+  lib_get(lib_g, lib_i, &mats[MAT_TRY]);
+  ball_again();
+  return 0;
+}
+static int lib_pick_group(void) {
+  lib_g = groups_l.sel, lib_side = 0;
+  names_l.n = lib_count(lib_g), names_l.sel = names_l.top = 0;
+  gad_draw(lib_panel, &lib_panel->g[1]);
+  return lib_try();
+}
+static int lib_pick_name(void) { return lib_side = 1, lib_try(); }
+static int lib_key(struct Panel *p, struct Ev *e) {
+  const int side = lib_side;
+  if (e->key == KEY_LEFT || e->key == KEY_RIGHT) return lib_side = e->key == KEY_RIGHT, 0;
+  if (IS_WHEEL(e->key)) {
+    const struct Rect r = gad_rect(p, &p->g[0]);
+    return list_keys(e->x < r.x1 ? &groups_l : &names_l, p, &p->g[e->x < r.x1 ? 0 : 1], e);
+  }
+  return list_keys(side ? &names_l : &groups_l, p, &p->g[side], e);
+}
+/* texture: only for the patterns. Returns 0, or 1 lay it on, 3 take it along, 4 only its texture, for the material that is chosen in the scene */
+static int lib_run(int texture) {
+  const int tall = CLAMP(D.h / sy - 70, 64, 150), big = D.w >= 132 * 4 * sx; /* or it is a narrow display */
+  const int gw = big ? 40 : 22, nw = big ? 42 : 26, bw = big ? 40 : 26, wide = gw + nw + bw + 8;
+  struct Gad g[] = {LIST(2, 2, gw, tall, &groups_l), LIST(gw + 4, 2, nw, tall, &names_l), CUSTOM(gw + nw + 6, 2, bw, MIN(tall, big ? 110 : 80), 0, ball_show, ball_tick), BUTTON(2, tall + 6, big ? 20 : 16, texture ? "Take" : "Lay on", OK),
+                    BUTTON(wide - 20, tall + 6, 18, "Cancel", CANCEL), BUTTON(big ? 24 : 19, tall + 6, big ? 32 : 18, big ? "To the scene" : "Scene", 3), BUTTON(big ? 58 : 38, tall + 6, big ? 40 : 20, big ? "Only its texture" : "Texture", 4)};
+  struct Panel p = {texture ? "Textures" : "Materials and Textures", wide, tall + 22, g, texture ? 5 : 7, 0, lib_key, 0, 0, 0, 0};
+  const struct List none = {0, 0, 0, 0, 0};
+  int res;
+  groups_l = names_l = none;
+  groups_l.n = lib_groups(), groups_l.name = lib_group, groups_l.pick = lib_pick_group, groups_l.sel = lib_g, groups_l.top = CLAMP(lib_g - 3, 0, MAX(groups_l.n - tall / 9, 0));
+  names_l.n = lib_count(lib_g), names_l.name = lib_name_, names_l.pick = lib_pick_name, names_l.sel = lib_i, names_l.top = CLAMP(lib_i - 3, 0, MAX(names_l.n - tall / 9, 0));
+  lib_panel = &p, lib_side = 1;
+  ball_mat = &mats[MAT_TRY];
+  lib_try();
+  res = ui_run(&p);
+  ball_stop();
+  return res == CANCEL ? 0 : res;
+}
+int req_library(void) { /* 1: lay mat_now on the selection */
+  const int res = lib_run(0);
+  int k;
+  if (!res) return 0;
+  if (res == 4) {
+    mat_texture(&mats[mat_now], &mats[MAT_TRY]), ++scene_changed;
+    return 0;
+  }
+  k = mat_use(&mats[MAT_TRY]);
+  if (k < 0) return ui_tell("There is no room for more materials.\nForget those that are not used."), 0;
+  mat_now = k, ++scene_changed;
+  return res == OK;
+}
+
 static void mat_edit(int i) {
   struct Mat *m = &mats[i];
   const struct Mat was = *m;
@@ -495,10 +561,11 @@ static void mat_edit(int i) {
       form_slide(20, 95, 18, "Bumps", &m->bump, -100, 100);
       form_slide(20, 108, 18, "Glow size", &m->glow, 0, 100);
       form_slide(20, 121, 18, "Glow", &m->glow_b, 0, 100);
-      form_custom(50, 17, 28, 112, ball_show, ball_tick);
+      form_flag(52, 3, "its own colour", &m->flags, MF_BASE), form_rgb(68, 15, 10, 0, &m->base);
+      form_custom(50, 29, 28, 100, ball_show, ball_tick);
       form_button(30, 144, 24, "Patterns...", 10);
     } else {
-      form_cycle(14, 3, 24, "Colour", &m->col, hc_names, NHC), form_float(40, 3, 12, 0, &m->ca, -1000, 1000), form_float(53, 3, 12, 0, &m->cb, -1000, 1000), form_rgb(67, 3, 11, 0, &m->rgb);
+      form_cycle(14, 3, 24, "Colour", &m->col, hc_names, NHC), form_float(40, 3, 12, 0, &m->ca, -1000, 1000), form_float(53, 3, 12, 0, &m->cb, -1000, 1000), form_rgb(67, 3, 11, 0, &m->rgb), form_rgb(67, 17, 11, 0, &m->rgb3);
       form_cycle(14, 17, 24, "Bumps", &m->bum, hb_names, NHB), form_float(40, 17, 12, 0, &m->ba, -1000, 1000), form_float(53, 17, 12, 0, &m->bb, -1000, 1000);
       form_cycle(14, 31, 24, "Where", &m->sco, hs_names, NHS), form_float(40, 31, 12, 0, &m->sa, -1000, 1000), form_float(53, 31, 12, 0, &m->sb, -1000, 1000);
       form_str(14, 48, 50, "Picture", m->file, PATH), form_button(66, 48, 12, "Get", 11);
@@ -507,9 +574,10 @@ static void mat_edit(int i) {
       form_flag(2, 90, "gives the colour", &m->flags, MF_COLOUR), form_flag(2, 101, "gives the bumps", &m->flags, MF_BUMP);
       form_flag(2, 112, "as a reflection", &m->flags, MF_ENV), form_flag(2, 123, "without end", &m->flags, MF_TILE);
       form_flag(2, 134, "one colour cut out", &m->flags, MF_CLIP), form_rgb(42, 133, 7, 0, &m->cut);
+      form_flag(44, 112, "box", &m->flags, MF_BOX);
       form_flag(44, 90, "alone", &m->flags, MF_ALONE), form_flag(44, 101, "unshaded", &m->flags, MF_FLAT);
       form_custom(66, 64, 12, 66, ball_show, ball_tick);
-      form_button(30, 150, 24, "Surface...", 10);
+      form_button(20, 150, 18, "Surface...", 10), form_button(40, 150, 18, "Library...", 12);
     }
     F->changed = ball_again;
     {
@@ -526,18 +594,21 @@ static void mat_edit(int i) {
           if (tex_get(name, &e) < 0) ui_tell(e), *m = before;
           else if (!(m->flags & (MF_COLOUR | MF_BUMP | MF_ENV))) m->flags |= MF_COLOUR;
         }
+      } else if (r == 12) {
+        if (lib_run(1)) mat_texture(m, &mats[MAT_TRY]);
+        ball_mat = m;
       } else if (r == 10) page = !page;
     }
     m->name[23] = 0;
     if (!*m->name) str_add(m->name, "Unnamed");
-    if (r != 10 && r != 11) break;
+    if (r != 10 && r != 11 && r != 12) break;
   }
   ball_stop();
   ++scene_changed;
 }
 int req_materials(void) {
   for (;;) {
-    const int r = pick_one("Lay on a Material", mat_name_, nmats, &mat_now, "Edit", "Copy", "Clean");
+    const int r = pick_one("Materials of the Scene", mat_name_, nmats, &mat_now, "Edit", "Copy", "Library...");
     if (r == 3) mat_edit(mat_now);
     else if (r == 4) {
       struct Mat m = mats[mat_now];
@@ -547,7 +618,7 @@ int req_materials(void) {
       if ((k = mat_add(&m)) < 0) ui_tell("There is no room for more materials.");
       else mat_edit(mat_now = k);
     } else if (r == 5) {
-      if (ui_ask("Forget all materials that no\nmapping uses?", "Forget", "Cancel")) mats_purge(), ++scene_changed;
+      if (req_library()) return 1;
     } else return r == OK;
   }
 }
@@ -690,7 +761,7 @@ int req_tree(void) {
   form_int(26, 3, 12, "Number", &tree.seed, 0, 99999);
   form_int(26, 17, 12, "Generations", &tree.levels, 1, 7), form_int(56, 17, 12, "Twigs", &tree.twigs, 1, 6);
   form_float(26, 31, 12, "Shorter", &tree.shrink, 0.1f, 0.95f), form_float(56, 31, 12, "Thinner", &tree.thin, 0.1f, 0.95f);
-  form_float(26, 45, 12, "Angle", &tree.angle, 0, 120), form_float(56, 45, 12, "Chance", &tree.bend, 0, 1);
+  form_float(26, 45, 12, "Angle", &tree.angle, 0, 120), form_float(56, 45, 12, "Chance", &tree.bend, 0, 60);
   form_text(2, 61, "The selected object is the leaf.");
   return form_run() == OK;
 }

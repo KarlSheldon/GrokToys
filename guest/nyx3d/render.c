@@ -494,7 +494,8 @@ void solid_picture(const struct Eye *e, px *to, int stride, int w, int h, float 
       for (i = 0; i < t.np; ++i) t.p[i] = vmul(t.p[i], 20);
     c = mem_get((u32)t.np * sizeof(*c) + 4);
     if (c) {
-      const int r = (int)(o->nrgb >> 16 & 255), g = (int)(o->nrgb >> 8 & 255), b = (int)(o->nrgb & 255);
+      const u32 rgb_ = look_of(o);
+      const int r = (int)(rgb_ >> 16 & 255), g = (int)(rgb_ >> 8 & 255), b = (int)(rgb_ & 255);
       for (i = 0; i < t.np; ++i) {
         const struct V p = point(&m, t.p[i]), d = vsub(p, e->o);
         const float z = vdot(d, e->z), n = e->flat ? 1 : z > 1e-3f ? 1 / z : 0;

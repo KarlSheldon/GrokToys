@@ -719,12 +719,87 @@ static void scene_for_disk(const char *name) { /* the example that comes with th
   { const char *const e = scene_save(name); printf("%s\n", e ? e : "fine"); }
 }
 
+#define W0 128
+static void library(const char *dir) { /* the materials that come with the program */
+  static px pic[W0 * W0];
+  char a[300];
+  int g, i, k, all = 0, room;
+  struct Mat m, old;
+  struct Obj *l, *o;
+  for (g = 0; g < lib_groups(); ++g)
+    for (i = 0; i < lib_count(g); ++i, ++all) {
+      int g2, i2, same_ = 0, dull = 1, x;
+      const char *const n = lib_name(g, i);
+      OKAY(strlen(n) < 24);
+      for (g2 = 0; g2 < lib_groups(); ++g2)
+        for (i2 = 0; i2 < lib_count(g2); ++i2) same_ += str_same(lib_name(g2, i2), n);
+      if (same_ != 1) printf("%s: %d times\n", n, same_);
+      OKAY(same_ == 1);
+      OKAY(lib_find(n, &m) && !strcmp(m.name, n) && m.col < NHC && m.bum < NHB);
+      OKAY(!mat_picture(&m, 0xC05040, pic, W0, W0));
+      for (x = 1; x < W0 * W0; ++x) dull &= pic[x] == pic[0];
+      if (dull && (m.col || m.bum)) printf("%s: %06x\n", n, pic[0]);
+      OKAY(!dull || (!m.col && !m.bum));
+      if (dull && m.flags & MF_BASE) OKAY(pic[0] == m.base);
+      if (m.col || m.bum) { /* side by side there is no seam: the step over the edge is not larger than others */
+        long edge = 0, inner = 0, e2 = 0, in2 = 0;
+        int y, q;
+#define STEP(p, q) (labs((long)((p) >> 16 & 255) - (long)((q) >> 16 & 255)) + labs((long)((p) >> 8 & 255) - (long)((q) >> 8 & 255)))
+        for (y = 0; y < W0; ++y) {
+          long most = 0, most2 = 0;
+          edge += STEP(pic[y * W0], pic[y * W0 + W0 - 1]), e2 += STEP(pic[y], pic[(W0 - 1) * W0 + y]);
+          for (q = 0; q < W0 - 1; ++q) {
+            const long s1 = STEP(pic[y * W0 + q], pic[y * W0 + q + 1]), s2 = STEP(pic[q * W0 + y], pic[q * W0 + W0 + y]);
+            if (s1 > most) most = s1;
+            if (s2 > most2) most2 = s2;
+          }
+          inner += most, in2 += most2;
+        }
+        OKAY(edge <= inner + W0 && e2 <= in2 + W0);
+      }
+    }
+  OKAY(all > 200);
+  /* a colour that it has, in the scene, in the quick picture, after saving */
+  scene_new(), mats_default();
+  room = nmats;
+  OKAY(lib_find("Oak Boards", &m) && mat_use(&m) == room && mat_use(&m) == room && nmats == room + 1);
+  mats[room].mirror = 50;
+  OKAY(mat_use(&m) == room + 1 && !strcmp(mats[room + 1].name, "Oak Boards 2"));
+  l = obj_new(T_LEVEL, 0), o = obj_new(T_MAP, 0), o->mat = room, obj_add(l, o), o = obj_new(T_BALL, 0), obj_add(l, o), obj_add(world, l);
+  scene_eval(0);
+  OKAY(look_of(o) == m.base);
+  snprintf(a, 300, "%s/own.nmat", dir);
+  old = mats[room];
+  OKAY(!mats_save(a));
+  mats_default(), mats[2].shine = 1;
+  k = nmats;
+  OKAY(!mats_load(a) && nmats == k + 3);
+  i = mat_find("Oak Boards");
+  OKAY(i >= 0 && mats[i].base == old.base && mats[i].rgb3 == old.rgb3 && mats[i].mirror == 50 && mats[i].col == HC_PLANKS && mats[i].bum == HB_PLANKS && mats[i].ca == old.ca);
+  OKAY(!mats_load(a) && nmats == k + 3); /* they are there already */
+  OKAY(scene_load(a, 0) != 0);           /* but it is no scene */
+  for (i = 0; i < 400; ++i) { /* damaged */
+    FILE *f = fopen(a, "r+b");
+    const int at = rand() % 2000, c0 = (fseek(f, at, SEEK_SET), fgetc(f));
+    fseek(f, at, SEEK_SET), fputc(rand() & 255, f), fclose(f);
+    mats_default(), mats_load(a);
+    OKAY(nmats >= 19 && nmats <= MAXMATS);
+    f = fopen(a, "r+b"), fseek(f, at, SEEK_SET), fputc(c0, f), fclose(f);
+  }
+  /* only the texture */
+  mats_default(), lib_find("Ruby", &m), lib_find("Red Bricks", &old), mat_texture(&m, &old);
+  OKAY(m.clear == 72 && m.col == HC_BRICK && m.base == old.base && m.flags & MF_BOX && !strcmp(m.name, "Ruby"));
+  while (mat_add(&m) >= 0) {}
+  OKAY(nmats == MAXMATS && mat_use(&old) == -1);
+  scene_new(), mats_default();
+}
+
 int main(int argc, char **argv) {
   if (argc == 3) return scene_for_disk(argv[2]), 0;
   if (argc == 4) return damage(argv[2], argv[3], 150), printf("%ld checks, %ld failed\n", checks, bad), bad != 0; /* any other model: test3 DIRECTORY FILE DAMAGED */
   if (argc < 5) {
     const char *const d = argc > 1 ? argv[1] : ".";
-    maths(), solids(), motion(), builders(), pictures(), files(d), formats(d), file_kept(d);
+    maths(), solids(), motion(), builders(), pictures(), files(d), formats(d), file_kept(d), library(d);
   }
   else {
     demo();
