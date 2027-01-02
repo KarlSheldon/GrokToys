@@ -571,6 +571,35 @@ int main() {
   cpu.step();
   expect(cpu.fp[1] == 3.0 && cpu.fp[2] == 1.5, "68882 FGETEXP / FGETMAN");
 
+  // FMOVEM of some of the registers, as compilers save them: FP2-FP4 to -(A5) and back; FP2 is at the lowest address
+  plant(cpu, ram, 0x400, {0xF225, 0xE01C, 0xF21D, 0xD038});
+  cpu.a[5] = 0x6000;
+  for (int i = 0; i < 8; ++i) cpu.fp[i] = i + 1.5;
+  cpu.step();
+  expect(cpu.a[5] == 0x6000u - 36u, "FMOVEM FP2-FP4,-(A5) writes three registers");
+  expect(ram.r16(0x6000 - 36) == 0x4000 && ram.r16(0x6000 - 32) == 0xE000, "FMOVEM to -(An) puts FP2 first");
+  for (int i = 2; i < 5; ++i) cpu.fp[i] = -1.0;
+  cpu.step();
+  for (int i = 0; i < 8; ++i) expect(cpu.fp[i] == i + 1.5, "FMOVEM FP2-FP4 keeps every register");
+
+  // FSop and FDop of the 68040 and 68060, FP0 op FP1 -> FP1
+  {
+    struct { int op; double a, b, want; } const t[] = {
+        {0x40, 2.5, 9, 2.5}, {0x44, 2.5, 9, 2.5}, {0x41, 16, 9, 4}, {0x45, 16, 9, 4}, {0x58, -2, 9, 2}, {0x5C, -2, 9, 2},
+        {0x5A, 2, 9, -2}, {0x5E, 2, 9, -2}, {0x60, 4, 10, 2.5}, {0x64, 4, 10, 2.5}, {0x62, 4, 10, 14}, {0x66, 4, 10, 14},
+        {0x63, 4, 10, 40}, {0x67, 4, 10, 40}, {0x68, 4, 10, 6}, {0x6C, 4, 10, 6},
+        {0x60, 3, 1, static_cast<double>(1.0f / 3.0f)}, {0x64, 3, 1, 1.0 / 3.0}};
+    for (const auto& x : t) {
+      cpu.fp[0] = x.a;
+      cpu.fp[1] = x.b;
+      plant(cpu, ram, 0x400, {0xF200, static_cast<uint16_t>(0x0080 | x.op)});
+      cpu.step();
+      char name[40];
+      std::snprintf(name, sizeof name, "FPU operation $%02X", x.op);
+      expect(cpu.fp[1] == x.want, name);
+    }
+  }
+
   cpu.fp[0] = 7.0;
   cpu.fp[1] = 22.0;
   plant(cpu, ram, 0x400, {0xF200, 0x00A1});  // FMOD FP0, FP1 (22 mod 7 = 1, quot = 3)

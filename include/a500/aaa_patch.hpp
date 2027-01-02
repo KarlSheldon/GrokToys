@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace a500 {
@@ -10,6 +11,7 @@ struct AaaPatchReport {
   bool applied = false;
   bool large_disks = false;    // the filesystem in this Kickstart reaches beyond 4 GB
   bool large_memory = false;   // it asks for the RAM that AmigaOS would not find by itself
+  bool ieee_math = false;      // IEEESPMul and IEEESPDiv of its mathieeesingbas.library work on a 68040 and 68060
   uint32_t module_offset = 0;  // offset of the aaamodes resident inside the image
   std::string message;
 };
@@ -45,6 +47,23 @@ std::vector<uint8_t> build_aaa_mary_audio();
 // The AAABoing demo (guest/boing): an AmigaDOS program and its Workbench icon.
 std::vector<uint8_t> aaa_boing_demo();
 std::vector<uint8_t> aaa_boing_demo_icon();
+
+// NyxPaint (guest/paint): a paint program for the Amiga, and its Workbench icon.
+std::vector<uint8_t> nyx_paint();
+std::vector<uint8_t> pc_share_handler();  // L:pc-handler: see guest/pcshare
+std::vector<uint8_t> nyx_paint_icon();
+
+// NyxPlay, the player for animations, from the same sources.
+std::vector<uint8_t> nyx_play();
+std::vector<uint8_t> nyx_play_icon();
+
+// The 3D program Nyx3D (guest/nyx3d), and the patch that starts after SetPatch: the mouse wheel (guest/nyxpatch).
+std::vector<uint8_t> nyx_3d();
+std::vector<uint8_t> nyx_3d_icon();
+std::vector<uint8_t> nyx_3d_demo();  // a scene, with its icon
+std::vector<uint8_t> nyx_3d_demo_icon();
+std::vector<std::pair<std::string, std::vector<uint8_t>>> nyx_scripts();  // examples for ARexx and RPL: where they go, and what is in them
+std::vector<uint8_t> nyx_patch();
 
 // Write Amiga hunk executables and README into out_dir.
 bool write_aaa_os_patches(const std::string& out_dir);

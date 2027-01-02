@@ -16,6 +16,7 @@ endif()
 add_library(a500core
   src/cpu/m68k.cpp
   src/cpu/m68k_ext64.cpp
+  src/cpu/m68k_jit.cpp
   src/cpu/m68k_mmu64.cpp
   src/hw/cia.cpp
   src/hw/chipset.cpp
@@ -40,6 +41,8 @@ add_library(a500core
   src/host/hdz_image.cpp
   src/host/aaa_patch.cpp
   src/host/aaa_boing_demo.cpp
+  src/host/nyx_paint.cpp
+  src/host/pc_share.cpp
   src/host/aaa_disk_patch.cpp
   src/host/disk_tools_patch.cpp
   src/host/ffs_volume.cpp
@@ -65,6 +68,9 @@ if(NOT MSVC)
   target_link_libraries(ext64_tests PRIVATE a500core)
   add_test(NAME ext64 COMMAND ext64_tests)
 endif()
+add_executable(jit_tests tests/test_m68k_jit.cpp)
+target_link_libraries(jit_tests PRIVATE a500core)
+add_test(NAME jit COMMAND jit_tests)
 add_executable(disk_tests tests/test_disk.cpp)
 target_link_libraries(disk_tests PRIVATE a500core)
 add_test(NAME disk COMMAND disk_tests)
@@ -80,6 +86,9 @@ target_link_libraries(a500video PRIVATE a500core d3d11 d3dcompiler dxgi user32 g
 
 add_executable(aaa_tests tests/test_aaa.cpp)
 target_link_libraries(aaa_tests PRIVATE a500core)
+
+add_executable(share_tests tests/test_share.cpp)
+target_link_libraries(share_tests PRIVATE a500core)
 
 if(WIN32)
   add_executable(AiAAA WIN32
@@ -105,4 +114,5 @@ endif()
 enable_testing()
 add_test(NAME cpu COMMAND a500cpu WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME video COMMAND a500video WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME share COMMAND share_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME aaa COMMAND aaa_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

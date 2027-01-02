@@ -144,6 +144,13 @@ static void test_disk_patch() {
     const auto demo = v.read(v.find("AAABoing")), icon = v.read(v.find("AAABoing.info"));
     expect(demo == a500::aaa_boing_demo() && be32(demo, 0) == 0x3F3u, "the Boing demo is on the disk");
     expect(icon == a500::aaa_boing_demo_icon() && be32(icon, 0) == 0xE3100001u, "with its icon");
+    const auto paint = v.read(v.find("NyxPaint")), paint_icon = v.read(v.find("NyxPaint.info"));
+    expect(paint == a500::nyx_paint() && be32(paint, 0) == 0x3F3u, "NyxPaint is on the disk");
+    expect(v.read(v.find("NyxPlay")) == a500::nyx_play() && v.read(v.find("NyxPlay.info")) == a500::nyx_play_icon(), "NyxPlay is on the disk");
+    expect(paint_icon == a500::nyx_paint_icon() && be32(paint_icon, 0) == 0xE3100001u, "NyxPaint has an icon");
+    expect(v.read(v.find("Nyx3D")) == a500::nyx_3d() && v.read(v.find("Nyx3D.info")) == a500::nyx_3d_icon(), "Nyx3D is on the disk");
+    expect(v.read(v.find("Nyx3D-Demo.n3d")) == a500::nyx_3d_demo() && v.read(v.find("Nyx3D-Demo.n3d.info")) == a500::nyx_3d_demo_icon(), "with a scene");
+    for (const auto& [path, text] : a500::nyx_scripts()) expect(!text.empty() && v.read(v.find(path)) == text, "and with example scripts");
   }
   {
     // Contents replaced, longer and shorter: the rest of the disk stays, and no block is lost.
@@ -184,7 +191,32 @@ static void test_disk_patch() {
   const auto done = image();
   expect(!a500::patch_workbench_disk_for_aaa(hdf).applied && image() == done, "setup runs only once");
 
-  // A disk that a version without the demo set up gets only the demo.
+  // C:NyxPatch is started right after SetPatch, wherever that is; the rest of the script stays as it was.
+  const std::string three = "If EXISTS C:NyxPatch\n  C:NyxPatch\nEndIf\n";
+  const struct { const char* before; std::string after; } scripts[] = {
+      {"; top\n\nC:SetPatch QUIET\n\nC:IPrefs\n", "; top\n\nC:SetPatch QUIET\n" + three + "\nC:IPrefs\n"},
+      {"; SetPatch is below\n  sys:c/SETPATCH >NIL:\nLoadWB\n", "; SetPatch is below\n  sys:c/SETPATCH >NIL:\n" + three + "LoadWB\n"},
+      {"C:SetPatch", "C:SetPatch\n" + three},
+      {"LoadWB\n", three + "LoadWB\n"},
+      {"", three}};
+  for (const auto& script : scripts) {
+    a500::create_hdf(hdf, 20, true, true, "WB31");
+    {
+      a500::FfsVolume v(hdf, 0);
+      v.add_file("C/IPrefs", bytes("x"), 0, {});
+      v.add_file("S/Startup-Sequence", bytes(script.before), 0x40, {1, 2, 3});
+      v.commit();
+    }
+    a500::patch_workbench_disk_for_aaa(hdf);
+    a500::FfsVolume v(hdf, 0);
+    const auto f = v.find("S/Startup-Sequence");
+    expect(v.read(f) == bytes(script.after.c_str()) && f.protection == 0x40, "NyxPatch is started after SetPatch");
+    expect(v.read(v.find("C/NyxPatch")) == a500::nyx_patch() && v.find("S/AAA-NyxPatch"), "NyxPatch is on the disk");
+    const auto once = image();
+    expect(!a500::patch_workbench_disk_for_aaa(hdf).applied && image() == once, "and that happens only once");
+  }
+
+  // A disk that a version without the programs set up gets only these.
   a500::create_hdf(hdf, 20, true, true, "WB31");
   {
     a500::FfsVolume v(hdf, 0);
@@ -194,9 +226,49 @@ static void test_disk_patch() {
     v.commit();
   }
   const auto older = a500::patch_workbench_disk_for_aaa(hdf);
-  expect(older.applied && older.added == std::vector<std::string>{"AAABoing", "AAABoing.info"},
-         "a disk that was already set up gets the demo");
-  expect(!a500::patch_workbench_disk_for_aaa(hdf).applied, "the demo is added only once");
+  expect(older.applied && older.added == std::vector<std::string>{"AAABoing", "AAABoing.info", "NyxPaint", "NyxPaint.info", "NyxPlay", "NyxPlay.info", "Nyx3D", "Nyx3D.info", "S/NyxPaint-Rosette.rexx", "S/Nyx3D-Domino.rexx", "S/Nyx3D-Stairs.rpl", "C/NyxPatch", "S/Startup-Sequence"},
+         "a disk that was already set up gets the programs and the start patch");
+  {
+    a500::FfsVolume v(hdf, 0);
+    v.replace_file(v.find("NyxPaint"), bytes("mine"), {});
+    v.commit();
+  }
+  expect(!a500::patch_workbench_disk_for_aaa(hdf).applied, "both are added only once");
+
+  // The PC's folder needs the drawers of a Workbench disk.
+  {
+    a500::FfsVolume v(hdf, 0);
+    v.add_file("L/Port-Handler", bytes("x"), 0, {});
+    v.add_file("Devs/DOSDrivers/PIPE", bytes("x"), 0, {});
+    v.commit();
+  }
+  const auto share = a500::patch_workbench_disk_for_aaa(hdf);
+  expect(share.applied && share.added == std::vector<std::string>{"L/pc-handler", "Devs/DOSDrivers/PC"}, "the driver of PC: is added");
+  {
+    a500::FfsVolume v(hdf, 0);
+    const auto handler = v.read(v.find("L/pc-handler")), mount = v.read(v.find("Devs/DOSDrivers/PC"));
+    expect(handler == a500::pc_share_handler() && be32(handler, 0) == 0x3F3u, "the handler of PC: is on the disk");
+    expect(std::string(mount.begin(), mount.end()).find("L:pc-handler") != std::string::npos, "and its mount file names it");
+  }
+  expect(!a500::patch_workbench_disk_for_aaa(hdf).applied, "only once");
+  expect(!a500::add_pc_share_to_disk(hdf).applied, "nor for another Amiga model");
+
+  // The other models get PC: and nothing else.
+  a500::create_hdf(hdf, 20, true, true, "WB31");
+  expect(!a500::add_pc_share_to_disk(hdf).workbench, "a disk without Workbench is left alone");
+  {
+    a500::FfsVolume v(hdf, 0);
+    v.add_file("S/Startup-Sequence", bytes("x"), 0, {});
+    v.add_file("L/Port-Handler", bytes("x"), 0, {});
+    v.add_file("Devs/DOSDrivers/PIPE", bytes("x"), 0, {});
+    v.commit();
+  }
+  const auto other = a500::add_pc_share_to_disk(hdf);
+  expect(other.applied && other.added == std::vector<std::string>{"L/pc-handler", "Devs/DOSDrivers/PC"}, "another Amiga model gets PC: too");
+  {
+    a500::FfsVolume v(hdf, 0);
+    expect(!v.find("NyxPaint") && !v.find("S/AAA-FirstLaunch"), "and only that");
+  }
 
   // An unvalidated volume (bitmap flag clear) must wait, without any write.
   a500::create_hdf(hdf, 20, true, true, "WB31");
@@ -272,6 +344,27 @@ static void test_filesystem_patch() {
   const auto o = a500::patch_kickstart_for_aaa(other);
   expect(o.applied && !o.large_disks && std::equal(other.begin(), other.begin() + 0x7E000, copy.begin()),
          "an unknown filesystem is left alone");
+}
+
+// The table of mathieeesingbas.library 40.4 whose entries of IEEESPMul and IEEESPDiv are wrong.
+static void test_ieee_math_patch() {
+  auto kick = fake_kickstart();
+  const std::vector<uint8_t> table = {0xFF, 0xFF, 0xFF, 0xE8, 0xFF, 0xF6, 0xFF, 0xE4, 0xFF, 0xC4, 0x0B, 0x1C, 0x0A, 0x76, 0xFF,
+                                      0x18, 0xFF, 0x50, 0xFF, 0x00, 0xFF, 0x08, 0x07, 0x88, 0x07, 0x84, 0x00, 0x1A, 0x00, 0x1C};
+  const std::vector<uint8_t> start = {0x20, 0x46, 0x22, 0x47, 0x2F, 0x02, 0x61};
+  constexpr size_t kAt = 0x20000;
+  std::copy(table.begin(), table.end(), kick.begin() + kAt);
+  for (const size_t routine : {0x636u, 0x6A0u}) std::copy(start.begin(), start.end(), kick.begin() + static_cast<std::ptrdiff_t>(kAt + routine));
+  auto other = kick;
+  auto expected = kick;
+  const auto r = a500::patch_kickstart_for_aaa(kick);
+  expected[kAt + 26] = 0x06, expected[kAt + 27] = 0x36, expected[kAt + 28] = 0x06, expected[kAt + 29] = 0xA0;
+  expect(r.ieee_math && rom_sum(kick) == 0xFFFFFFFFu && std::equal(kick.begin(), kick.begin() + 0x7E000, expected.begin()),
+         "IEEESPMul and IEEESPDiv of the ROM lead to their routines");
+  other[kAt + 0x6A0] ^= 1;
+  const auto before = other;
+  const auto o = a500::patch_kickstart_for_aaa(other);
+  expect(o.applied && !o.ieee_math && std::equal(other.begin(), other.begin() + 0x7E000, before.begin()), "an unknown math library is left alone");
 }
 
 // A disk with two partitions: 2 GB, and the rest up to 100 GB marked "do not mount".
@@ -917,6 +1010,36 @@ static void test_scsi_cdrom() {
   cfg.cdrom = one;
   const auto last = std::make_unique<a500::Machine>(cfg);
   expect(last->gvp().cdrom_inserted(), "a CD from the settings is in the drive at the start");
+
+  // Near disk access a fast CPU may run ahead of time, which drops sound. So that must not happen
+  // for a look into an empty drive, nor while something plays.
+  cfg.cdrom.clear();
+  cfg.cpu_mhz = a500::Config::kJit66;
+  const auto fast = std::make_unique<a500::Machine>(cfg);
+  const auto ask = [&](std::vector<uint8_t> cdb) {
+    cdb.resize(10);
+    fast->gvp().exec_cdrom_cdb(cdb.data(), 10, in);
+    for (int i = 0; i < 2; ++i) fast->run_frame();
+    return fast->turbo_io_active();
+  };
+  expect(!ask({0x00}) && !ask({0x03, 0, 0, 0, 18}) && !ask({0x25}) && !ask({0x43, 0, 0, 0, 0, 0, 0, 0, 12}),
+         "a look for a CD in an empty drive is no disk access");
+  a500::CdRomImage again;
+  expect(a500::load_cdrom_image(one, again), "the test CD loads again");
+  fast->gvp().insert_cdrom(std::move(again), true);
+  const std::vector<uint8_t> read = {0x28, 0, 0, 0, 0, 16, 0, 0, 1, 0};
+  expect(!ask({0x00}) && ask(read), "a silent Amiga hurries while the CD is read");
+  auto& mary = fast->aaa_chipset();
+  for (uint32_t i = 0; i < 256; ++i) fast->write16(0x12000 + i * 2, i & 16 ? 0x2000 : 0xE000);
+  mary.write32(0x4B8, 0x12000);
+  mary.write32(0x4BC, 256);
+  mary.write32(0x4C0, 80);
+  mary.write32(0x4C4, 64);
+  mary.write32(0x4CC, 0xB);
+  expect(!ask(read), "but not while sound plays");
+  mary.write32(0x4CC, 0);
+  for (int i = 0; i < 60; ++i) fast->run_frame();
+  expect(ask(read), "and again when it is silent");
   fs::remove_all(dir);
 }
 
@@ -1209,6 +1332,7 @@ int main() {
   // 6. Verify Kickstart AAA patch & real AmigaOS hunk patch binaries
   test_kickstart_patch();
   test_filesystem_patch();
+  test_ieee_math_patch();
   test_large_disk();
   test_disk_files();
   test_damaged_disk();

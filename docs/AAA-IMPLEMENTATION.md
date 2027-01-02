@@ -55,6 +55,10 @@ The classic chipset needed these parts for the ECS/AGA monitor drivers: beam cou
 
 The lower 24 bits of an address at `$02200000` are the chips' own address for that memory. The copper, sprites, bitplanes and Paula accept all 24 bits when the AAA chips are on. This Chip RAM has the lowest priority, so software that only knows 2 MB is not given it first.
 
+## Single precision maths
+
+In Kickstart 3.1 for the A4000, `mathieeesingbas.library` has a table of routines for processors without a 68881, which it also uses on a 68040 and 68060. Two entries of it, those of `IEEESPMul` and `IEEESPDiv`, lead into the table itself and not to the routines, so a program that multiplied with the library crashed. The patch of the Kickstart in memory puts the right entries in when it finds the table as it was delivered. The ROM file is not changed.
+
 ## Large disks
 
 The third resident, `guest/aaamodes/scsi64.c`, patches the `scsi.device` of the A4091. It adds TD64 (commands 24-27) and the new style commands (`NSCMD_TD_READ64` and so on). Old and new reads and writes go to the board's disk port:
@@ -78,6 +82,12 @@ The third resident, `guest/aaamodes/scsi64.c`, patches the `scsi.device` of the 
 `guest/disktools` has the patches for HDToolBox, Format, Info and CPU of Workbench 3.1. `patch_disk_tool` applies them only to files with the expected size and hash.
 
 `format_new_workbench_partitions` formats the other partitions of a Workbench disk if they have never been used. So an `.hdz` can leave out everything behind the first partition.
+
+## Mouse wheel
+
+The front end sends the wheel to the Amiga as the raw keys `$7A` (up) and `$7B` (down), as a NewMouse driver does. Kickstart 3.1 passes them on and does not repeat them, so there is no release code.
+
+`guest/nyxpatch` is `C:NyxPatch`, started after SetPatch by `add_start_patch` in `aaa_disk_patch.cpp`. It adds an input handler in front of Intuition and stays in memory. For a wheel key it looks for the scroll bar (an old proportional gadget or an object of `propgclass`) of the window under the pointer, and puts a short drag of its knob in the place of the key. Without a scroll bar the program gets the key.
 
 ## Scrolling, sprites and Mary DMA
 

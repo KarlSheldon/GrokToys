@@ -1,5 +1,6 @@
 #pragma once
 
+#include "a500/pc_share.hpp"
 #include "a500/disk_file.hpp"
 #include "a500/a3000_hw.hpp"
 #include "a500/aaa.hpp"
@@ -94,7 +95,12 @@ struct Config {
   std::string a530_rom;          // A530 boot ROM, or empty for the fallback
   std::string pc_bios;           // PC286 BIOS, raw or Intel HEX, or empty for the built-in
   int drives = 2;  // 1..4, DF0 first
-  int cpu_mhz = 7;  // 7, 14 or 28. Chip bus stays at 7.09 MHz.
+  // 7, 14 or 28: one, two or four times the speed of the processor, instruction by instruction.
+  // kJit66 and kJitMax: from a 68020 on, translated into code of the PC (docs/M68K-JIT.md).
+  // The chip bus stays at 7.09 MHz.
+  int cpu_mhz = 7;
+  static constexpr int kJit66 = 66;     // as a 68060 at 66 MHz, 110 million instructions a second
+  static constexpr int kJitMax = 1000;  // as fast as the PC can
   bool ntsc = false;  // Video standard: false = PAL (50 Hz, default for all models), true = NTSC (60 Hz)
   // 0 mouse, 1 gamepad, 2 keyboard joystick, 3 none. Port 0 is JOY0.
   int port0 = 0;
@@ -188,6 +194,7 @@ struct Config {
   bool aaa = false;              // AAA/Nyx chipset (Andrea/Linda/Monica/Mary) in place of AGA
   bool cpu64 = false;            // 68060-64 extensions: 64-bit data paths and extra opcodes
   bool aaa_modes_patch = true;   // add the native AAA/Nyx screen modes to Kickstart and the boot disk
+  std::string pc_share;          // a folder that the Amiga sees as the volume PC:
   int aaa_chip_mb = 16;          // AAA Chip RAM: 2 MB compatibility or 16 MB VRAM-class
   int aaa_fast_mb = 4096;        // CPU Fast RAM for the AAA machine (up to 4 GB)
   int a4000_ram_mb = 16;          // 2, 4, 8, 16 MB motherboard 32-bit Fast RAM at $07000000..$07FFFFFF
@@ -1084,11 +1091,18 @@ class Machine : public Bus {
   bool is_dma32_accessible(uint32_t addr);
   // Host memory behind n bytes of plain RAM, or null when they are not all in one RAM area.
   uint8_t* ram_span(uint32_t addr, size_t n);
+  bool ram_copy(uint32_t addr, uint8_t* data, size_t n, bool to_amiga);
   void scsi_disk_transfer(int unit, uint32_t io);
+  PcShare pc_share_;
+  uint16_t pc_share_high_ = 0;  // of an address that is being written
   MemoryRegionProps memory_region_props(uint32_t addr) const;
   std::vector<MemoryRegionProps> active_memory_regions() const;
   std::string memory_architecture_summary() const;
 
+  bool jit_speed() const { return cfg_.cpu_mhz == Config::kJit66 || cfg_.cpu_mhz == Config::kJitMax; }
+  // Million instructions a second that the processor does when it is busy; 0 without translation.
+  double jit_mips() const { return jit_speed() ? jit_mips_ : 0; }
+  uint8_t* plain_page(uint32_t addr, bool write) override;
   int speed_mode() const { return cfg_.cpu_mhz >= 28 ? 2 : (cfg_.cpu_mhz >= 14 ? 1 : 0); }
   // Mono samples for the frame just completed, about 44.3 kHz (PAL) / 44.7 kHz (NTSC).
   const std::vector<int16_t>& audio() const { return audio_; }
@@ -1282,10 +1296,24 @@ class Machine : public Bus {
   bool powered_ = true;
   bool boot_from_df0_ = false;
   bool chip_bus_ = false;
+  int chip_accesses_ = 0;      // by the processor, since the instruction began
+  // Translated code
+  void run_jit(int ccks);
+  uint64_t memory_map() const;  // changes when plain_page does
+  void settle_jit_speed(double frame_seconds);
+  uint64_t cck_total_ = 0;
+  uint64_t jit_map_ = 0;
+  double jit_mips_ = 110;
+  int jit_units_ = 0;          // time that has not become a colour clock yet
+  int jit_slow_steps_ = 0;     // one after another by the interpreter
+  double jit_seconds_ = 0;
+  uint64_t jit_done_ = 0;
+  uint32_t jit_a4_ = 0;        // where a table of ShowConfig may be
   bool prev_any_motor_ = false;
   bool floppy_dma_seen_ = false;
   int floppy_turbo_frames_ = 0;
   int hd_turbo_frames_ = 0;
+  int sound_frames_ = 0;  // more than 0 while something plays
   std::deque<uint8_t> key_queue_;
   int key_wait_e_ = 0;
   void audio_to_stereo();

@@ -164,6 +164,7 @@ class Gvp {
   bool ro_[8]{};
   bool hit_[8]{};
   bool latched_[8]{};
+  bool is_access(int id, uint8_t op) const;
   int diag_offset_ = 0;
 
   uint8_t wd_addr_ = 0;

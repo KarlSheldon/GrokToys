@@ -38,7 +38,7 @@ The standard Workbench ScreenMode preferences list every native mode:
 No setup is needed. Starting the emulator does two things:
 
 1. Every start: a module with the screen modes, the memory set-up and 64-bit disk access is added to the Kickstart 3.x image in memory. The ROM file is not changed.
-2. First start only: the Workbench 3.1 hard disk image is set up. The monitor drivers in `Storage/Monitors` are copied to `Devs/Monitors`, and `68060.library`, the AAA tools and an IControl preferences file are added if they are missing. Your files are never replaced; only unchanged files of this emulator, and the three disk programs named [below](#large-hard-disks), are brought up to date at later starts. `S/AAA-FirstLaunch` on that disk lists what was added; delete it to run the setup again.
+2. First start only: the Workbench 3.1 hard disk image is set up. The monitor drivers in `Storage/Monitors` are copied to `Devs/Monitors`, and `68060.library`, the AAA tools and an IControl preferences file are added if they are missing. Your files are never replaced, with two exceptions: `S/Startup-Sequence` gets three lines for the [mouse wheel](#mouse-wheel), and the disk programs named [below](#large-hard-disks) are repaired. Unchanged files of this emulator are brought up to date at later starts. `S/AAA-FirstLaunch` on that disk lists what was added; delete it to run the setup again.
 
 The IControl file turns Mode Promotion off, because AmigaOS otherwise moves default PAL screens to DblPAL. Turn it on in Prefs/IControl if you want that.
 
@@ -65,11 +65,19 @@ The A4091 SCSI disk can use partitions anywhere on a disk larger than 4 GB. At e
 
 ## Menus
 
-The menu bar has Floppy, IDE Hard Disk, SCSI Hard Disk, SCSI CD-ROM, CPU, Monitor and ROM. For the full one, with the other models, expansions and tools, set `all_menus=1` in `a500-roms.ini` while the emulator is closed.
+The menu bar has Floppy, IDE Hard Disk, SCSI Hard Disk, SCSI CD-ROM, CPU, Monitor, ROM and Shared Folder. For the full one, with the other models, expansions and tools, set `all_menus=1` in `a500-roms.ini` while the emulator is closed.
 
 A disk can be attached in one place only. Attaching it somewhere else moves it. The Amiga sees IDE HD1 only when there is an IDE HD0.
 
 When the boot disk is damaged, the emulator says so at the start and offers a fresh one from its `.hdz`. The damaged disk is kept under another name. Without `roms/a4091.rom` the Amiga cannot start from SCSI, so the disk is then used on IDE.
+
+## Shared folder (PC:)
+
+The folder `shared` next to `AiAAA.exe` is the volume `PC:` on the Amiga. Both sides read and write the same files, at once and without a restart. It works on every Amiga model and with every processor, with and without AAA, when the Amiga starts from a hard disk with Workbench 2.1 or later. *Shared Folder > Open the folder* shows it in Windows.
+
+- In the Workbench, files without an icon appear with *Window > Show > All Files*. In the Shell and in file requesters they are always there.
+- The Amiga cannot leave this folder, and it cannot make files with names that Windows does not allow. Comments and protection bits are not kept.
+- The emulator adds `L:pc-handler` and `DEVS:DOSDrivers/PC` to the Workbench disk once; `S/AAA-PCShare` records that. The source is in `guest/pcshare` and `src/host/pc_share.cpp`.
 
 ## CD-ROM drive
 
@@ -77,14 +85,22 @@ The A4000 has a CD-ROM drive as SCSI unit 2 on the A4091. Use *SCSI CD-ROM > Ins
 
 ## Choosing the processor
 
-The *CPU* menu has five processors, all with MMU and FPU. A change restarts the Amiga.
+The *CPU* menu has five processors, all with MMU and FPU. A change restarts the Amiga. Below them are five speeds, which take effect at once:
+
+- *As fast as this PC can (JIT)*: over 1000 MIPS on a current PC
+- *68060 at 66 MHz, 110 MIPS (JIT)*, the standard
+- *Turbo*, *Fast* and *Normal, without JIT*: 23, 11 and 6 MIPS, with every instruction interpreted
+
+The JIT translates the Amiga's program into code of the PC and needs less of the PC than the interpreter does at Normal. [docs/M68K-JIT.md](docs/M68K-JIT.md) has the measurements and how it works. While a program uses the MMU, the interpreter takes over by itself.
+
+The processors:
 
 - 68030 with a 68881 or a 68882
 - 68040
 - 68060
 - 68060-64, the standard: a 68060 with 64-bit registers, instructions and addresses, and an MMU for them. See [docs/M68060-64.md](docs/M68060-64.md).
 
-Only the 68060-64 reaches all 4 GB of Fast RAM; the others have the 1.75 GB that AmigaOS can use. The speed of the emulation is the same for all.
+Only the 68060-64 reaches all 4 GB of Fast RAM; the others have the 1.75 GB that AmigaOS can use. The speed is the same for all.
 
 Kickstart 3.1 is older than the 68060 and takes it for a 68040. The patched Kickstart sets the flag for the 68060, and Workbench's `CPU` command is patched to name it.
 
@@ -104,6 +120,28 @@ An `.hdz` is a gzipped `.hdf`. It works wherever a hard disk does: IDE and SCSI,
 ## Sound on a busy PC
 
 Sound has priority over the picture. When other programs leave too little time, the emulator shows fewer pictures and keeps the music going. It makes up for hold-ups of up to a quarter of a second. Each time the sound does run dry, it keeps 20 ms more in reserve, up to 180 ms, and goes back to 40 ms after a few quiet minutes.
+
+## NyxPaint
+
+`NyxPaint` on the Workbench disk is a paint and animation program in the style of the classic Amiga ones. It paints in every mode of the machine: PAL and NTSC from low to super high resolution with up to 256 colours, EHB, HAM6 and HAM8, and all AAA/Nyx formats with HAM10, 16-bit and 24-bit colour up to 1280x1024. It loads and saves IFF, PNG and JPEG, and saves PDF. Open the `WB31` disk and double-click the icon. Like the demo, it is added at the next start to disks that were already set up (`S/AAA-NyxPaint` records that).
+
+It reads and writes IFF ILBM and ANIM files, uses the 64-bit instructions of the 68060-64, and keeps frames and undo steps in the memory above 4 GB. [docs/NYXPAINT.md](docs/NYXPAINT.md) has the tools, keys and details.
+
+`NyxPlay`, next to it, plays animations without the paint program: IFF ANIM files of DeluxePaint and others, and NyxAnim files (`.nyxanim`) from NyxPaint, which keep every frame ready for the display and so play smoothly in all modes. It shows pictures as well.
+
+The tools of NyxPaint and Nyx3D are in one column that scrolls. *Prefs > Toolbox* in NyxPaint and *View > Tools with* in Nyx3D choose icons, text or both.
+
+## Nyx3D
+
+`Nyx3D` on the Workbench disk is a 3D modeller, animator and ray tracer. It designs and renders in all PAL, NTSC, AGA and AAA/Nyx modes, and saves IFF, PNG, JPEG and PDF, NyxPaint brushes, and animations for NyxPaint and NyxPlay. It is added once to disks that were already set up (`S/AAA-Nyx3D`). Double-click `Nyx3D-Demo.n3d` for an example. It has a library of 282 materials and textures, reads and writes ten model formats, runs scripts in RPL, the language of Real 3D, and puts MIDI or sampled sound under animations. [docs/NYX3D.md](docs/NYX3D.md) has the tools and keys.
+
+NyxPaint and Nyx3D can be controlled from ARexx: [docs/AREXX.md](docs/AREXX.md) lists the commands. [docs/NYX3D-RPL.md](docs/NYX3D-RPL.md) is about RPL. Examples are in `S:` on the Workbench disk (`S/AAA-NyxScripts` records that).
+
+## Mouse wheel
+
+The wheel scrolls Workbench drawers, file requesters, MultiView and most other windows with a scroll bar, when the pointer is over them. Shift and the wheel go sideways. NyxPaint and Nyx3D use the wheel themselves.
+
+Workbench 3.1 knows no wheel, so a small program `C:NyxPatch` adds it. It works like `SetPatch` and starts right after it: the emulator adds both the program and three lines in `S:Startup-Sequence` once, at the first start (`S/AAA-NyxPatch` records that). To turn it off, delete `C:NyxPatch`. Kickstart is not changed for this.
 
 ## AAABoing demo
 

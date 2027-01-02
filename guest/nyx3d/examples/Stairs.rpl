@@ -1,0 +1,73 @@
+( A spiral staircase, with a window for its numbers.
+( Run it with Project / Scripts / RPL script..., or the command RPLFILE of ARexx.
+
+"ui.rpl" LOAD
+
+VARIABLE Window
+VARIABLE Count
+VARIABLE Message
+100 STRING Text
+18 Count STORE
+FVARIABLE Rise
+FVARIABLE Turn
+FVARIABLE Wide
+
+: Step ( number -- : one step, as a box that is turned to its place
+    VARIABLE n
+    FVARIABLE Angle
+    n STORE
+    n FETCH ITOF Turn F@ F* Angle F!
+
+    ( the front edge starts at the post
+    0.25  n FETCH ITOF Rise F@ F*  -0.35      ( a corner
+    0.25 Wide F@ F+  n FETCH ITOF Rise F@ F*  -0.35
+    0.25  n FETCH ITOF Rise F@ F*  0.35
+    0 0.08 0                                  ( and how thick
+    190 150 110 0
+    "step" 0 "CEND" C_CUBE
+
+    0 SWAP  0 1 0  Angle F@  CS_ROTATE
+;
+
+: Post
+    0 0 0  0.2 0 0  0 0 0.2  0 1 0            ( its coordinates
+    0 0 0  0.2 0 0  0 0 0.2
+    0  Count FETCH 1 + ITOF Rise F@ F*  0   0.2 0 0  0 0 0.2
+    120 120 130 0
+    "post" 0 "CEND" C_CYLINDER DROP
+;
+
+: Stairs
+    iLOCK_EXCL O_LOCK
+    1 0 0  0 1 0  0 0 1  0 0 0  CS_DEFINE
+    2 "stairs" 0 "CEND" C_LEVEL O_CURRENT     ( the level of before stays here
+    Post
+    Count FETCH 1 + 1 DO I Step LOOP
+    O_CURRENT DROP
+    iLOCK_REMOVE O_LOCK
+    lWR_ALL
+;
+
+: cbCount Count STORE ;
+: cbRise  ITOF 100 F/ Rise F! ;
+: cbTurn  ITOF Turn F! ;
+: cbWide  ITOF 10 F/ Wide F! ;
+: cbBuild
+    Stairs
+    Count FETCH "%d steps are built." Text SPRINTF
+    UI_Done Text UITX_Text Message FETCH UI_SETATTRS
+;
+
+: Ask
+    0.2 Rise F!  20.0 Turn F!  1.8 Wide F!
+    UI_Done 0 360 120 "Spiral Staircase" UI_WINDOW Window STORE
+    UI_Done 3 UISL_Min 60 UISL_Max Count FETCH UISL_Level  Window FETCH & cbCount 130 8 150 12 "Steps" UI_SLIDER DROP
+    UI_Done 5 UISL_Min 50 UISL_Max 20 UISL_Level  Window FETCH & cbRise 130 26 150 12 "Rise" UI_SLIDER DROP
+    UI_Done 5 UISL_Min 45 UISL_Max 20 UISL_Level  Window FETCH & cbTurn 130 44 150 12 "Turn" UI_SLIDER DROP
+    UI_Done 5 UISL_Min 50 UISL_Max 18 UISL_Level  Window FETCH & cbWide 130 62 150 12 "Width" UI_SLIDER DROP
+    UI_Done Window FETCH & cbBuild 130 82 120 12 "Build" UI_BUTTON DROP
+    UI_Done "Choose, then Build." UITX_Text  Window FETCH 20 104 320 12 "" UI_TEXT Message STORE
+    Window FETCH UI_REALIZE
+;
+
+Ask

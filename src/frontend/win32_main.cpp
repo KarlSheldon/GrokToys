@@ -203,6 +203,8 @@ constexpr int kIdRomKick32_Walker = 1730;
 constexpr int kIdCpu7 = 1807;
 constexpr int kIdCpu14 = 1814;
 constexpr int kIdCpu28 = 1828;
+constexpr int kIdCpuJit66 = 1829;
+constexpr int kIdCpuJitMax = 1830;
 constexpr int kIdPort0 = 1900;
 constexpr int kIdPort1 = 1910;
 constexpr int kIdSideHd = 2000;
@@ -643,6 +645,7 @@ constexpr int kIdBridgePkg = 8537;
 constexpr int kIdBridgeMan = 8538;
 constexpr int kIdBridgePdf = 8539;
 constexpr int kIdAmigaHostFolderAttach = 8540;  // Attach Host Folder as AmigaOS Hard Drive (DH1:/HostShared)
+constexpr int kIdOpenSharedFolder = 8549;      // The folder that the Amiga sees as PC:
 constexpr int kIdAmigaHostFolderDetach = 8541;
 constexpr int kIdZz9000EnableSuite = 8550;
 constexpr int kIdZz9000axToggle = 8551;
@@ -1040,6 +1043,9 @@ float* slider_slot(int i) {
     default: return &g_video.colour;
   }
 }
+
+std::filesystem::path exe_dir();
+std::filesystem::path shared_folder() { return exe_dir() / "shared"; }  // PC: on the Amiga
 
 std::filesystem::path exe_dir() {
   static std::filesystem::path dir = []() {
@@ -2215,6 +2221,13 @@ void rebuild() {
   };
   g_mac.reset();  // first: two machines need twice the memory, and this one still has the disks open
   g_print = std::make_unique<a500::PrintSpool>(pc);
+  {
+    const auto shared = shared_folder();
+    std::error_code ec;
+    std::filesystem::create_directories(shared, ec);
+    const auto name = shared.u8string();
+    g_cfg.pc_share.assign(name.begin(), name.end());
+  }
   g_mac = std::make_unique<a500::Machine>(g_cfg);
   if (g_mac->aaa_disk_report().applied) {
     // First launch: also leave copies of the AAA tools and the readme on the PC side.
@@ -3030,8 +3043,12 @@ void check_ram_menu() {
   CheckMenuItem(g_menu, kIdAmberFlicker, MF_BYCOMMAND | ((g_cfg.a3000 != 0 && g_cfg.amber) ? MF_CHECKED : MF_UNCHECKED));
   CheckMenuItem(g_menu, kIdHdFloppy, MF_BYCOMMAND | (g_cfg.hd_floppy ? MF_CHECKED : MF_UNCHECKED));
   CheckMenuItem(g_menu, kIdA3000Tiga, MF_BYCOMMAND | ((g_cfg.a3000 != 0 && g_cfg.tiga) ? MF_CHECKED : MF_UNCHECKED));
-  CheckMenuRadioItem(g_menu, kIdCpu7, kIdCpu28,
-                     g_cfg.cpu_mhz >= 28 ? kIdCpu28 : (g_cfg.cpu_mhz >= 14 ? kIdCpu14 : kIdCpu7),
+  CheckMenuRadioItem(g_menu, kIdCpu7, kIdCpuJitMax,
+                     g_cfg.cpu_mhz == a500::Config::kJitMax  ? kIdCpuJitMax
+                     : g_cfg.cpu_mhz == a500::Config::kJit66 ? kIdCpuJit66
+                     : g_cfg.cpu_mhz >= 28                   ? kIdCpu28
+                     : g_cfg.cpu_mhz >= 14                   ? kIdCpu14
+                                                             : kIdCpu7,
                      MF_BYCOMMAND);
   CheckMenuRadioItem(g_menu, kIdCpuOvrAuto, kIdCpuOvrLast,
                      kIdCpuOvrAuto + std::clamp(g_cfg.cpu_override, 0, 14), MF_BYCOMMAND);
@@ -7076,10 +7093,14 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_mac) g_mac->set_port_device(second ? 1 : 0, kind);
         CheckMenuRadioItem(g_menu, second ? kIdPort1 : kIdPort0, (second ? kIdPort1 : kIdPort0) + 3,
                            second ? kIdPort1 + kind : kIdPort0 + kind, MF_BYCOMMAND);
-      } else if (id == kIdCpu7 || id == kIdCpu14 || id == kIdCpu28) {
-        g_cfg.cpu_mhz = id == kIdCpu28 ? 28 : id == kIdCpu14 ? 14 : 7;
+      } else if (id == kIdCpu7 || id == kIdCpu14 || (id >= kIdCpu28 && id <= kIdCpuJitMax)) {
+        g_cfg.cpu_mhz = id == kIdCpuJitMax  ? a500::Config::kJitMax
+                        : id == kIdCpuJit66 ? a500::Config::kJit66
+                        : id == kIdCpu28    ? 28
+                        : id == kIdCpu14    ? 14
+                                            : 7;
         if (g_mac) g_mac->set_cpu_mhz(g_cfg.cpu_mhz);
-        CheckMenuRadioItem(g_menu, kIdCpu7, kIdCpu28, id, MF_BYCOMMAND);
+        CheckMenuRadioItem(g_menu, kIdCpu7, kIdCpuJitMax, id, MF_BYCOMMAND);
         save_roms();
         update_window_title();
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -7465,6 +7486,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             open_manual_in_host_viewer(hwnd, binf->manual_pdf);
           }
         }
+      } else if (id == kIdOpenSharedFolder) {
+        std::error_code ec;
+        std::filesystem::create_directories(shared_folder(), ec);
+        ShellExecuteW(hwnd, L"open", shared_folder().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
       } else if (id == kIdAmigaHostFolderAttach) {
         BROWSEINFOW bi{};
         bi.hwndOwner = hwnd;
@@ -8283,6 +8308,20 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       return DefWindowProcW(hwnd, msg, wp, lp);
     }
+    case WM_MOUSEWHEEL: {
+      // To the Amiga as the keys $7A (up) and $7B (down), like a NewMouse driver. C:NyxPatch makes them scroll.
+      static int turned = 0;
+      if (!g_mac || g_startup_screen || g_mac->sam460_active() || g_mac->pegasos2_active() || g_mac->showing_rpi_direct() ||
+          g_mac->showing_pc_bridge()) {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+      }
+      turned += static_cast<short>(HIWORD(wp));
+      for (int n = 0; std::abs(turned) >= WHEEL_DELTA; ++n) {
+        if (n < 8) g_mac->queue_key(turned > 0 ? 0x7A : 0x7B);
+        turned -= turned > 0 ? WHEEL_DELTA : -WHEEL_DELTA;
+      }
+      return 0;
+    }
     case WM_MOUSEMOVE: {
       if (!g_mouse_captured) {
         if (g_mac && g_mac->sam460_active() && !g_startup_screen) {
@@ -8578,7 +8617,14 @@ HMENU make_short_menu() {
   add(cd, kIdCdInsert, L"Insert CD (.iso, .cue, .bin, .img)...");
   add(cd, kIdCdEject, L"Eject CD");
 
-  add_cpu_choices(menu(L"CPU"));
+  HMENU cpu = menu(L"CPU");
+  add_cpu_choices(cpu);
+  add(cpu, 0, nullptr);
+  add(cpu, kIdCpuJitMax, L"As fast as this PC can (JIT)");
+  add(cpu, kIdCpuJit66, L"68060 at 66 MHz, 110 MIPS (JIT)");
+  add(cpu, kIdCpu28, L"Turbo, without JIT");
+  add(cpu, kIdCpu14, L"Fast, without JIT");
+  add(cpu, kIdCpu7, L"Normal, without JIT");
 
   HMENU monitor = menu(L"Monitor");
   for (int i = 0; i < kViewResCount; ++i) {
@@ -8606,6 +8652,9 @@ HMENU make_short_menu() {
   AppendMenuW(rom, MF_POPUP, reinterpret_cast<UINT_PTR>(kick), L"ROMs in the roms folder");
   add(rom, 0, nullptr);
   add(rom, kIdReset, L"Reset the Amiga");
+
+  HMENU shared = menu(L"Shared Folder");
+  add(shared, kIdOpenSharedFolder, L"Open the folder that is PC: on the Amiga");
   return bar;
 }
 
@@ -9335,7 +9384,9 @@ HMENU make_menu() {
   HMENU cpu = CreateMenu();
   AppendMenuW(cpu, MF_STRING | MF_CHECKED, kIdCpu7, L"Normal (1x Standard Speed)");
   AppendMenuW(cpu, MF_STRING, kIdCpu14, L"Fast (x2 CPU & System Speed)");
-  AppendMenuW(cpu, MF_STRING, kIdCpu28, L"Turbo (Maximum Speed)");
+  AppendMenuW(cpu, MF_STRING, kIdCpu28, L"Turbo (x4, without JIT)");
+  AppendMenuW(cpu, MF_STRING, kIdCpuJit66, L"JIT, 110 MIPS (68020 and above)");
+  AppendMenuW(cpu, MF_STRING, kIdCpuJitMax, L"JIT, as fast as this PC can (68020 and above)");
   AppendMenuW(cpu, MF_SEPARATOR, 0, nullptr);
   HMENU cpu_ovr = CreateMenu();
   AppendMenuW(cpu_ovr, MF_STRING | MF_CHECKED, kIdCpuOvrAuto + 0, L"Auto (Use Machine / Expansion Default)");
@@ -9461,6 +9512,7 @@ HMENU make_menu() {
   AppendMenuW(hds, MF_STRING, kIdHdRo + 1, L"HD1 read-only");
   AppendMenuW(hds, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(hds, MF_STRING, kIdAmigaHostFolderAttach, L"Attach Host Folder as AmigaOS Hard Drive (DH1:/HostShared)...");
+  AppendMenuW(hds, MF_STRING, kIdOpenSharedFolder, L"Open the shared folder (PC: on the Amiga)");
   AppendMenuW(hds, MF_STRING, kIdAmigaHostFolderDetach, L"Detach AmigaOS Host Folder Hard Drive");
   AppendMenuW(hds, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(hds, MF_STRING, kIdBridgePcHdFreedos, L"PC Bridgeboard C: Reset / Use 20 MB FreeDOS Hard Drive");
@@ -9668,6 +9720,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   g_cfg.a4000 = 2;
   g_cfg.aaa = true;
   g_cfg.cpu64 = true;
+  g_cfg.cpu_mhz = a500::Config::kJit66;
   g_cfg.cpu_override = 13;
   g_cfg.a4000_ram_mb = 16;
   g_cfg.aaa_chip_mb = 16;

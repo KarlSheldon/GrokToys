@@ -127,6 +127,9 @@ class Bus {
     }
   }
   virtual void reset_peripherals() {}
+  // The PC's memory behind a page of 4 KB, when that is all there is to it: no side effects, and
+  // nobody has to know of an access. For translated code (m68k_jit.hpp).
+  virtual uint8_t* plain_page(uint32_t /*addr*/, bool /*write*/) { return nullptr; }
 
   // 68060-64 extended 64-bit memory & data-path bus (4 GB+ CPU Fast RAM at 0x00000001_00000000).
   virtual uint64_t fast64_base() const { return 0; }

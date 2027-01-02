@@ -3,11 +3,14 @@
 #include "a500/bus.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace a500 {
+
+class M68kJit;
 
 // Motorola MC68000 / MC68EC030 (+ MC68882 FPU) interpreter.
 //
@@ -18,6 +21,18 @@ namespace a500 {
 class M68k {
  public:
   explicit M68k(Bus& bus);
+  ~M68k();
+
+  // Translated code (m68k_jit.hpp). Null when this PC cannot do it.
+  M68kJit* jit();
+  // Can the next instruction be one of translated code? After refresh_cpu_cache.
+  bool jit_possible() const {
+    return cached_cpu_030_ && !cached_24bit_bus_ && !cached_mmu_active_ && !cached_cpu_080_ && !stopped && !halted &&
+           (sr & (SR_T | SR_T0)) == 0;
+  }
+  // One instruction on behalf of translated code, without a look at interrupts. False when it
+  // reaches something other than memory; the registers can have changed then.
+  bool help_jit();
 
   void reset();
   // Execute one instruction, or spin one time slice while STOP'd.
@@ -205,7 +220,19 @@ class M68k {
   void write_sr(uint16_t new_sr);
 
  private:
+  friend class M68kJit;
+  friend struct JitCompiler;
   Bus& bus_;
+  std::unique_ptr<M68kJit> jit_;
+  bool jit_tried_ = false;
+  bool helping_ = false;     // help_jit runs: only memory may be reached
+  bool jit_watches_ = false; // writes are reported to it
+  struct HelpedWrite {
+    uint32_t addr, size, old;
+  };
+  std::vector<HelpedWrite> helped_writes_;  // by the instruction that help_jit runs
+  void plain_only(uint32_t addr, uint32_t size, bool write);
+  void report_write(uint32_t addr, uint32_t size);
   int last_ipl_ = 0;
   bool handling_fault_ = false;
   bool fpu_null_state_ = true;

@@ -1093,13 +1093,19 @@ void Gvp::end_frame_activity() {
   scsi_busy_ = false;
 }
 
+// Drivers ask every few seconds whether a disc was put in. That is no use of the drive.
+bool Gvp::is_access(int id, uint8_t op) const {
+  const bool poll = op == 0x00 || op == 0x03;  // TEST UNIT READY, REQUEST SENSE
+  return !poll && (id != kCdRomScsiId || !cdrom_present_ || cdrom_.valid());
+}
+
 void Gvp::scsi_execute(const uint8_t* cdb, int cdb_len, uint32_t count) {
   scsi_busy_ = true;
   int tid = wd_[0x15] & 7;
   int lun = (cdb[1] >> 5) & 7;
   if (lun == 0) lun = wd_[0x16] & 7;
   uint8_t op = cdb[0];
-  if (op != 0x00) hit_[tid] = true;  // Ignore idle TEST UNIT READY polls for activity LED / turbo warp
+  if (is_access(tid, op)) hit_[tid] = true;  // for the activity LED / turbo warp
   (void)cdb_len;
   fifo_.clear();
   fifo_pos_ = 0;
@@ -1608,7 +1614,7 @@ void Gvp::scsi_execute_cdrom(const uint8_t* cdb, int cdb_len, uint32_t count, in
 }
 
 uint8_t Gvp::exec_cdrom_cdb(const uint8_t* cdb, int cdb_len, std::vector<uint8_t>& data_in) {
-  if (cdb[0] != 0x00) hit_[kCdRomScsiId] = true;  // drive light, but not for the poll for a new disc
+  if (is_access(kCdRomScsiId, cdb[0])) hit_[kCdRomScsiId] = true;
   fifo_.clear();
   scsi_execute_cdrom(cdb, cdb_len, 0, cdb[1] >> 5);
   data_in = std::move(fifo_);
